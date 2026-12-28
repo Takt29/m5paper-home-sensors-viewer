@@ -26,7 +26,6 @@ struct WeatherHour {
     int16_t probability;
 };
 
-// Pointer-free data that can live in RTC memory across deep sleep.
 struct WeatherCache {
     WeatherDay days[WEATHER_DAYS];
     WeatherHour hours[WEATHER_HOURS];
@@ -37,7 +36,6 @@ struct WeatherCache {
     uint8_t hourCount;
     bool hasData;
 };
-static_assert(sizeof(WeatherCache) <= 1024, "Keep the forecast within the RTC memory budget");
 
 struct DisplayWeatherData {
     WeatherIcon icon;

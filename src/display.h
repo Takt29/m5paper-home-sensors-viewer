@@ -2,6 +2,7 @@
 
 #include <M5EPD.h>
 #include <time.h>
+#include "now_playing.h"
 #include "weather.h"
 
 struct DisplaySensorData {
@@ -12,8 +13,12 @@ struct DisplaySensorData {
     time_t updateTimestamp;
 };
 
-void displayInit(bool fullClear);
+void displayInit();
+// Uses the compact layout while nowPlaying.playing is true.
 void displayDraw(const DisplaySensorData& co2, const DisplaySensorData& outdoor,
-                 const DisplayWeatherData& weather,
-                 time_t nowEpoch,
-                 int year, int month, int day, int wday, int batteryPct);
+                 const DisplayWeatherData& weather, const NowPlaying& nowPlaying,
+                 time_t nowEpoch, int batteryPct);
+
+#ifdef DEBUG_CONSOLE
+void displayDumpFrame();
+#endif

@@ -5,16 +5,20 @@
 #include <time.h>
 #include <sys/time.h>
 #include "config.h"
+#include "airplay_client.h"
 #include "ble_scanner.h"
+#include "debug_console.h"
 #include "display.h"
 #include "weather_client.h"
 
-// Deep sleep 後も維持される変数 (esp_deep_sleep_start 使用時のみ有効)
-RTC_DATA_ATTR static uint32_t bootCount = 0;
-RTC_DATA_ATTR static DisplaySensorData persistCO2 = {};
-RTC_DATA_ATTR static DisplaySensorData persistOutdoor = {};
-RTC_DATA_ATTR static bool ntpSyncPending = true;
-RTC_DATA_ATTR static WeatherCache persistWeather = {};
+static DisplaySensorData co2Sensor = {};
+static DisplaySensorData outdoorSensor = {};
+static WeatherCache weatherCache = {};
+static NowPlayingView nowPlayingView;
+static bool ntpSyncPending = true;
+static uint32_t lastNtpSyncMs = 0;
+static uint32_t lastUpdateMs = 0;
+static bool displayReady = false;  // 最初のセンサー受信が終わるまで描画しない
 
 // SNTPのコールバックはネットワーク側のタスクから呼ばれる。
 static std::atomic<bool> ntpResponseReceived{false};
@@ -44,7 +48,7 @@ static bool connectWiFi() {
 }
 
 static bool syncNTP() {
-    // getLocalTime()だけでは、スリープ前から残る時刻も成功扱いになる。
+    // getLocalTime()だけでは、前回の同期やRTCから復元した時刻も成功扱いになる。
     // 今回のリクエストに対するSNTPの同期完了通知を待つ。
     esp_sntp_stop();
     ntpResponseReceived.store(false);
@@ -93,15 +97,6 @@ static bool syncNTP() {
     return ok;
 }
 
-static void enterDeepSleep() {
-    Serial.printf("[Sleep] Deep sleep for %d seconds (boot #%d)\n",
-                  SLEEP_DURATION_SEC, bootCount);
-    Serial.flush();
-    M5.disableEPDPower();
-    esp_sleep_enable_timer_wakeup((uint64_t)SLEEP_DURATION_SEC * 1000000ULL);
-    esp_deep_sleep_start();
-}
-
 static time_t rtcToEpoch(const rtc_date_t& date, const rtc_time_t& time) {
     if (date.year < 2024 || date.mon < 1 || date.mon > 12 || date.day < 1 ||
         date.day > 31 || time.hour > 23 || time.min > 59 || time.sec > 59) return 0;
@@ -116,116 +111,105 @@ static time_t rtcToEpoch(const rtc_date_t& date, const rtc_time_t& time) {
     return mktime(&t);
 }
 
+static void updateNetworkData() {
+    if (WiFi.status() != WL_CONNECTED) {
+        Serial.println("[WiFi] Not connected; will retry on next update");
+        WiFi.begin(WIFI_SSID, WIFI_PASS);
+        return;
+    }
+    if (ntpSyncPending || (uint32_t)(millis() - lastNtpSyncMs) >= NTP_SYNC_INTERVAL_SEC * 1000UL) {
+        ntpSyncPending = !syncNTP();
+        if (ntpSyncPending) Serial.println("[NTP] Will retry on next update");
+        else lastNtpSyncMs = millis();
+    }
+    if (weatherConfigured() && weatherNeedsRefresh(weatherCache, time(nullptr))) {
+        if (!weatherFetch(weatherCache)) Serial.println("[Weather] Will retry on next update");
+    }
+}
+
+static void storeSensor(const char* name, const SensorData& scan, DisplaySensorData& stored) {
+    const time_t now = time(nullptr);
+    if (scan.hasData) {
+        stored.temperature     = scan.temperature;
+        stored.humidity        = scan.humidity;
+        stored.co2             = scan.co2;
+        stored.hasData         = true;
+        stored.updateTimestamp = now - (time_t)((uint32_t)(millis() - scan.receivedAtMs) / 1000);
+    }
+    Serial.printf("[Data] %s: temp=%.1f, hum=%.1f, co2=%d (%s, age=%lds)\n",
+                  name, stored.temperature, stored.humidity, stored.co2,
+                  scan.hasData ? "updated" : "no new data, using cached",
+                  stored.updateTimestamp ? (long)(now - stored.updateTimestamp) : -1L);
+}
+
+static void draw() {
+    const time_t now = time(nullptr);
+    const uint32_t battVoltage = M5.getBatteryVoltage();
+    const int batteryPct = constrain((int)(battVoltage - 3300) * 100 / 1050, 0, 100);
+    const uint32_t startedAt = millis();
+    displayDraw(co2Sensor, outdoorSensor, weatherForDisplay(weatherCache, now),
+                nowPlayingView.visible(), now, batteryPct);
+    Serial.printf("[Display] Drawn in %lu ms (heap=%u, min=%u, psram=%u, uptime=%lus)\n",
+                  (unsigned long)(millis() - startedAt),
+                  heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                  heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                  ESP.getFreePsram(), millis() / 1000);
+}
+
 void setup() {
+    // Wi-Fi, Bluetooth and TLS compete for internal RAM; move other allocations to PSRAM.
+    heap_caps_malloc_extmem_enable(512);
     M5.begin(false, false, true, true, true);
-    bootCount++;
 
     setenv("TZ", "JST-9", 1);
     tzset();
 
-    Serial.printf("\n==== M5Paper Home Sensors Viewer (boot #%d) ====\n", bootCount);
+    Serial.printf("\n==== M5Paper Home Sensors Viewer (reset reason %d) ====\n",
+                  (int)esp_reset_reason());
 
-    displayInit(bootCount == 1);
+    displayInit();
 
-    // Restore the hardware RTC before HTTPS so certificate dates can be checked,
-    // including boots that do not need a fresh NTP synchronization.
-    rtc_time_t initialTime = {};
-    rtc_date_t initialDate = {};
-    M5.RTC.getTime(&initialTime);
-    M5.RTC.getDate(&initialDate);
-    const time_t initialEpoch = rtcToEpoch(initialDate, initialTime);
-    if (weatherTimeValid(initialEpoch)) {
-        struct timeval tv = {initialEpoch, 0};
-        settimeofday(&tv, nullptr);
-    }
-    weatherCheckLocation(persistWeather);
-    bool needNtpSync = ntpSyncPending || (bootCount == 1)
-                    || (bootCount % NTP_SYNC_EVERY_N_BOOTS == 0)
-                    || !weatherTimeValid(initialEpoch);
-    const bool needWeather = weatherConfigured() && weatherNeedsRefresh(persistWeather, initialEpoch);
-
-    if (needNtpSync || needWeather) {
-        if (connectWiFi()) {
-            if (needNtpSync) ntpSyncPending = !syncNTP();
-            if (weatherConfigured() && weatherNeedsRefresh(persistWeather, time(nullptr))) {
-                if (!weatherFetch(persistWeather)) Serial.println("[Weather] Will retry on next wake");
-            }
-        } else if (needNtpSync) {
-            ntpSyncPending = true;
-        }
-        WiFi.disconnect(true);
-        WiFi.mode(WIFI_OFF);
-        Serial.println("[WiFi] Disconnected");
-    }
-    if (ntpSyncPending) Serial.println("[NTP] Will retry on next wake");
-
-    uint32_t battVoltage = M5.getBatteryVoltage();
-    int batteryPct = constrain((int)(battVoltage - 3300) * 100 / 1050, 0, 100);
-
-    bleInit();
-    bleScan(BLE_SCAN_DURATION_SEC);
-    bleStop();
-
-    // 描画用の現在日時はスキャン後に取得する。
+    // Restore the hardware RTC so the clock is usable even if NTP is unreachable.
     rtc_time_t rtcTime = {};
     rtc_date_t rtcDate = {};
     M5.RTC.getTime(&rtcTime);
     M5.RTC.getDate(&rtcDate);
-
-    int year   = rtcDate.year;
-    int month  = rtcDate.mon;
-    int day    = rtcDate.day;
-    int wday   = rtcDate.week;
-
-    time_t nowEpoch = rtcToEpoch(rtcDate, rtcTime);
-    const uint32_t nowMillis = millis();
-
-    Serial.printf("[Info] %04d/%02d/%02d %02d:%02d:%02d JST (epoch=%ld), Battery: %d%%\n",
-                  year, month, day, rtcTime.hour, rtcTime.min, rtcTime.sec,
-                  (long)nowEpoch, batteryPct);
-
-    SensorData& co2Scan = getCO2SensorData();
-    SensorData& outdoorScan = getOutdoorMeterData();
-
-    if (co2Scan.hasData) {
-        persistCO2.temperature     = co2Scan.temperature;
-        persistCO2.humidity        = co2Scan.humidity;
-        persistCO2.co2             = co2Scan.co2;
-        persistCO2.hasData         = true;
-        persistCO2.updateTimestamp = nowEpoch
-            - (time_t)((uint32_t)(nowMillis - co2Scan.receivedAtMs) / 1000);
-        Serial.printf("[Data] CO2: temp=%.1f, hum=%.1f, co2=%d (updated, age=%lds)\n",
-                      co2Scan.temperature, co2Scan.humidity, co2Scan.co2,
-                      (long)(nowEpoch - persistCO2.updateTimestamp));
-    } else {
-        Serial.printf("[Data] CO2: no new data, using cached (hasData=%d, age=%lds)\n",
-                      persistCO2.hasData,
-                      persistCO2.updateTimestamp ? (long)(nowEpoch - persistCO2.updateTimestamp) : -1L);
+    const time_t rtcEpoch = rtcToEpoch(rtcDate, rtcTime);
+    if (weatherTimeValid(rtcEpoch)) {
+        struct timeval tv = {rtcEpoch, 0};
+        settimeofday(&tv, nullptr);
     }
+    weatherCheckLocation(weatherCache);
 
-    if (outdoorScan.hasData) {
-        persistOutdoor.temperature     = outdoorScan.temperature;
-        persistOutdoor.humidity        = outdoorScan.humidity;
-        persistOutdoor.co2             = 0;
-        persistOutdoor.hasData         = true;
-        persistOutdoor.updateTimestamp = nowEpoch
-            - (time_t)((uint32_t)(nowMillis - outdoorScan.receivedAtMs) / 1000);
-        Serial.printf("[Data] Outdoor: temp=%.1f, hum=%.1f (updated, age=%lds)\n",
-                      outdoorScan.temperature, outdoorScan.humidity,
-                      (long)(nowEpoch - persistOutdoor.updateTimestamp));
-    } else {
-        Serial.printf("[Data] Outdoor: no new data, using cached (hasData=%d, age=%lds)\n",
-                      persistOutdoor.hasData,
-                      persistOutdoor.updateTimestamp ? (long)(nowEpoch - persistOutdoor.updateTimestamp) : -1L);
-    }
-
-    const DisplayWeatherData weather = weatherForDisplay(persistWeather, nowEpoch);
-    displayDraw(persistCO2, persistOutdoor, weather, nowEpoch,
-                year, month, day, wday, batteryPct);
-
-    delay(2000);
-    enterDeepSleep();
+    connectWiFi();
+    updateNetworkData();
+    airplayStart();
+    lastUpdateMs = millis();
+    if (!bleStartScan(BLE_SCAN_DURATION_SEC)) displayReady = true;
 }
 
 void loop() {
+    bool redraw = false;
+
+    if (bleScanFinished()) {
+        storeSensor("CO2", getCO2SensorData(), co2Sensor);
+        storeSensor("Outdoor", getOutdoorMeterData(), outdoorSensor);
+        displayReady = true;
+        redraw = true;
+    }
+
+    if ((uint32_t)(millis() - lastUpdateMs) >= UPDATE_INTERVAL_SEC * 1000UL) {
+        lastUpdateMs = millis();
+        updateNetworkData();
+        // 受信できなくても、日付と天気の表示は更新する。
+        if (!bleStartScan(BLE_SCAN_DURATION_SEC)) redraw = true;
+    }
+
+    NowPlaying nowPlaying;
+    bool connected = airplayGetNowPlaying(nowPlaying);
+    debugConsole(connected, nowPlaying);
+    if (nowPlayingView.update(connected, nowPlaying, millis())) redraw = true;
+
+    if (redraw && displayReady) draw();
+    delay(50);
 }

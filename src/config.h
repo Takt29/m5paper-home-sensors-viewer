@@ -8,19 +8,21 @@
 #endif
 #define GMT_OFFSET_SEC (9 * 3600)  // JST = UTC+9
 #define DAYLIGHT_OFFSET_SEC 0
-#ifndef NTP_SYNC_EVERY_N_BOOTS
-#define NTP_SYNC_EVERY_N_BOOTS 12  // 12回に1回 (5分sleep × 12 = 約1時間)
+#ifndef NTP_SYNC_INTERVAL_SEC
+#define NTP_SYNC_INTERVAL_SEC 3600  // 1時間
 #endif
 #ifndef NTP_SYNC_TIMEOUT_MS
 #define NTP_SYNC_TIMEOUT_MS 10000
 #endif
 
 // --- BLE scan ---
+#ifndef BLE_SCAN_DURATION_SEC
 #define BLE_SCAN_DURATION_SEC 15
+#endif
 
-// --- Deep sleep ---
-#ifndef SLEEP_DURATION_SEC
-#define SLEEP_DURATION_SEC 300  // 5分
+// --- Sensor update ---
+#ifndef UPDATE_INTERVAL_SEC
+#define UPDATE_INTERVAL_SEC 300  // 5分
 #endif
 
 // --- Data staleness ---

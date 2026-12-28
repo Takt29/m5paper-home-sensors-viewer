@@ -5,12 +5,16 @@
 #include <BLEScan.h>
 #include <BLEAdvertisedDevice.h>
 #include <algorithm>
+#include <atomic>
 #include <string>
 
 static SensorData co2Data;
 static SensorData outdoorData;
 
 static BLEScan* pBLEScan = nullptr;
+static bool scanning = false;
+static uint32_t scanDeadline = 0;
+static std::atomic<bool> scanCompleted{false};
 
 static std::string normalizeMac(const char* mac) {
     std::string s(mac);
@@ -100,27 +104,48 @@ public:
     }
 };
 
-void bleInit() {
+static void bleInit() {
+    static SwitchBotCallback callback;
     BLEDevice::init("");
     pBLEScan = BLEDevice::getScan();
-    pBLEScan->setAdvertisedDeviceCallbacks(new SwitchBotCallback(), true);
+    pBLEScan->setAdvertisedDeviceCallbacks(&callback, true);
     pBLEScan->setActiveScan(false);
+    // Leave part of each interval for Wi-Fi, which shares the radio.
     pBLEScan->setInterval(100);
-    pBLEScan->setWindow(99);
+    pBLEScan->setWindow(60);
 }
 
-void bleScan(int durationSec) {
+static void onScanComplete(BLEScanResults) {
+    scanCompleted.store(true);
+}
+
+bool bleStartScan(int durationSec) {
     Serial.printf("[BLE] Scanning for %d seconds...\n", durationSec);
-    pBLEScan->start(durationSec, false);
-    pBLEScan->clearResults();
-    Serial.println("[BLE] Scan complete.");
+    co2Data.hasData = false;
+    outdoorData.hasData = false;
+    scanCompleted.store(false);
+    bleInit();
+    scanning = pBLEScan->start(durationSec, onScanComplete, false);
+    scanDeadline = millis() + (durationSec + 10) * 1000UL;
+    if (!scanning) {
+        Serial.println("[BLE] Scan could not be started");
+        BLEDevice::deinit(false);
+    }
+    return scanning;
 }
 
-void bleStop() {
-    if (pBLEScan) {
+bool bleScanFinished() {
+    if (!scanning) return false;
+    if (!scanCompleted.load()) {
+        if ((int32_t)(millis() - scanDeadline) < 0) return false;
+        // Without a completion event the next start() would wait forever.
+        Serial.println("[BLE] Scan timed out");
         pBLEScan->stop();
     }
+    scanning = false;
     BLEDevice::deinit(false);
+    Serial.println("[BLE] Scan complete.");
+    return true;
 }
 
 SensorData& getCO2SensorData() {
