@@ -177,7 +177,6 @@ DisplayWeatherData weatherForDisplay(const WeatherCache& cache, time_t now) {
     for (int i = 0; i < 2; ++i) {
         const int from = hourOfDay(start + i * 4 * HOUR);
         const int to = hourOfDay(start + (i + 1) * 4 * HOUR);
-        // GenSenRounded-R.ttf does not include U+2013 (en dash).
         snprintf(view.windowLabel[i], sizeof(view.windowLabel[i]), "%02d-%02d時", from, to == 0 ? 24 : to);
     }
     if (!cache.hasData || now < cache.updatedAt || now - cache.updatedAt > WEATHER_STALE_SEC ||

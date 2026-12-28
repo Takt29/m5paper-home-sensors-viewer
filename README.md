@@ -64,20 +64,22 @@ cp src/secrets.h.example src/secrets.h
 
 曲情報を表示するには、「ホーム」アプリの **ホーム設定 → スピーカーとテレビ** でアクセスを「すべての人」または「同じネットワーク上のすべての人」にし、パスワードを設定しないでください。M5Paper と HomePod は同じネットワークに接続します。
 
-### 3. 日本語フォントの準備
+### 3. 日本語フォントの書き込み
 
-日本語表示には TTF フォントファイルが必要です。
-
-1. [GenSenRounded](https://github.com/nicofont/GenSenRounded-Nerd/releases) から `GenSenRounded-R.ttf` をダウンロード
-2. プロジェクトルートに `data/` フォルダを作成
-3. `data/GenSenRounded-R.ttf` に配置
-4. PlatformIO で SPIFFS にアップロード:
+日本の字形で表示するフォント `data/GenSenRoundedJP-R.ttf` を同梱しています。PlatformIO で SPIFFS にアップロードしてください。初回と、フォントを変更したときに必要です。
 
 ```bash
-pio run --target uploadfs
+pio run -e m5paper --target uploadfs
 ```
 
 > **注意**: フォントファイルがない場合はデフォルトフォント（ASCII のみ）で描画されます。
+
+同梱のフォントは、[源泉丸ゴシック](https://github.com/ButTaiwan/gensen-font) v2.100 の `GenSenRounded2JP-R.otf` から、`tools/make_font.py` で作成したものです。M5Paper のメモリに収まるように、日本語とよく使う中国語の漢字・かな・欧文・記号だけを残し、TrueType 形式に変換しています。作り直す場合は次のように実行します。
+
+```bash
+pip install fonttools
+python tools/make_font.py GenSenRounded2JP-R.otf data/GenSenRoundedJP-R.ttf
+```
 
 ### 4. ビルド & 書き込み
 
@@ -111,7 +113,7 @@ pio device monitor
 - 再生中だけセンサーと天気を縮小表示し、画面下部に曲名（最大 2 行）・アーティスト名・アルバム名を表示します。収まらない部分は「…」で省略します。カバー画像と再生時間は表示しません。
 - 一時停止・停止から約 3 秒で通常の表示に戻ります。HomePod との接続が切れた場合は、30 秒以内に復帰すれば表示を続けます。
 - 表示の切り替え時と 12 回の更新ごとに、残像を消すため画面全体を書き換えます（一瞬、白黒に反転します）。
-- フォントにない欧文文字は近い文字に置き換えます（`Ö` → `O` など）。絵文字は `□` になり、ハングルなどは表示できません。
+- フォントにない欧文文字は近い文字に置き換えます（`Ł` → `L` など）。絵文字は `□` になり、ハングルなどは表示できません。
 
 ### 取得方法
 
@@ -185,8 +187,8 @@ pio run -e m5paper
 
 ### 日本語が表示されない
 
-- `data/GenSenRounded-R.ttf` が正しく配置されているか確認
-- `pio run --target uploadfs` で SPIFFS にアップロード済みか確認
+- `data/GenSenRoundedJP-R.ttf` があるか確認
+- `pio run -e m5paper --target uploadfs` で SPIFFS にアップロード済みか確認
 
 ### 時刻がずれる
 
@@ -206,3 +208,5 @@ pio run -e m5paper
 ## ライセンス
 
 MIT
+
+同梱のフォント（`data/GenSenRoundedJP-R.ttf`）は [SIL Open Font License 1.1](licenses/GenSenRounded-OFL.txt) です。

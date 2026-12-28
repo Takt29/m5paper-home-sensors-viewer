@@ -345,9 +345,9 @@ static void text_wraps_and_truncates_whole_characters() {
 }
 
 static void text_replaces_undrawable_characters() {
-    TEST_ASSERT_EQUAL_STRING("A - B", textForDisplay("A – B").c_str());
+    TEST_ASSERT_EQUAL_STRING("A – B™", textForDisplay("A – B™").c_str());
     TEST_ASSERT_EQUAL_STRING("夏□ x", textForDisplay(" 夏🎆\n\n x ").c_str());
-    TEST_ASSERT_EQUAL_STRING("Ae Oe AE ss Lz é ü", textForDisplay("Äe Öe Æ ß Łż é ü").c_str());
+    TEST_ASSERT_EQUAL_STRING("ÄÖÜ Æ ß Lz é Ōs IJ", textForDisplay("ÄÖÜ Æ ß Łż é Ōſ Ĳ").c_str());
     TEST_ASSERT_EQUAL_STRING("e", textForDisplay("e\xCC\x81").c_str());
     TEST_ASSERT_EQUAL_STRING("ab", textForDisplay("a\xFF\xE3\x81" "b").c_str());
 }

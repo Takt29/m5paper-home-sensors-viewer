@@ -16,17 +16,13 @@ static size_t charLength(const std::string& text, size_t offset) {
     return length;
 }
 
-// Closest ASCII letters for U+00C0..U+017F. A space marks letters the font does have.
+// Closest ASCII letters for U+0100..U+017F. A space marks letters the font does have.
 static const char LATIN_BASE[] =
-    "AAAAAA CEEEEIIIIDNOOOOO OUUUUY    aaaa c   e  iidn  ooo o  u y y"
-    "A AaAaCcCcCcCcDdDdE EeEeEeE GgGgGgGgHhHhIiI IiIiIi  JjKkkLlLlLlL"
-    "lLlNnNnNnnNnO OoOo  RrRrRrSsSsSsSsTtTtTtUuU UuUuUuUuWwYyYZzZzZzs";
+    "    AaCcCcCcCcDd      EeEe  GgGgGgGgHhHh      IiIi  JjKkkLlLlLlL"
+    "lLl  Nn  nNn        RrRrRrSsSsSsSsTtTtTt      Uu  UuWwYyYZzZzZzs";
 
 static const char* const REPLACEMENTS[][2] = {
-    {"Æ", "AE"}, {"æ", "ae"}, {"Œ", "OE"}, {"œ", "oe"}, {"Þ", "Th"}, {"þ", "th"},
-    {"ß", "ss"}, {"Ĳ", "IJ"}, {"ĳ", "ij"}, {"‐", "-"},  {"‒", "-"},  {"–", "-"},
-    {"—", "-"},  {"•", "・"}, {"‹", "<"},  {"›", ">"},  {"«", "《"}, {"»", "》"},
-    {"¡", "!"},  {"¿", "?"},  {"™", "TM"}, {"♯", "#"},  {"♭", "b"},
+    {"Ĳ", "IJ"}, {"ĳ", "ij"},
     {"\xEF\xB8\x8F", ""}, {"\xE2\x80\x8B", ""}, {"\xE2\x80\x8D", ""},  // Invisible
 };
 
@@ -37,8 +33,8 @@ static std::string drawable(const std::string& c) {
     }
     if (c.size() == 2) {
         const int code = (static_cast<uint8_t>(c[0]) & 0x1F) << 6 | (static_cast<uint8_t>(c[1]) & 0x3F);
-        if (code >= 0xC0 && code < 0x180 && LATIN_BASE[code - 0xC0] != ' ') {
-            return std::string(1, LATIN_BASE[code - 0xC0]);
+        if (code >= 0x100 && code < 0x180 && LATIN_BASE[code - 0x100] != ' ') {
+            return std::string(1, LATIN_BASE[code - 0x100]);
         }
         if (code >= 0x300 && code < 0x370) return "";  // Combining accents
     }

@@ -17,6 +17,7 @@ static const Sample SAMPLES[] = {
      "長いアーティスト名 feat. もう一人の長いアーティスト名",
      "長いアルバム名 (Deluxe Edition) [Original Soundtrack]"},
     {"Supercalifragilistic Expialidocious – Live 🎆", "Beyoncé & The “Quotes”", "gjpqy ÄÖÜ"},
+    {"晴れの海、直角と骨。「令和の亀」", "剝・塡・頰・髙﨑 / 你・她", "Łódź – Ōsaka™ ♯♭ ß"},
     {"夜", "", ""},
 };
 

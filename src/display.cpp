@@ -14,6 +14,7 @@ static const int SCREEN_W = 540;
 static const int SCREEN_H = 960;
 static const int MARGIN = 24;
 
+static const char FONT_FILE[] = "/GenSenRoundedJP-R.ttf";
 static const int FONT_DATE   = 32;
 static const int FONT_BATT   = 24;
 static const int FONT_SECT   = 32;
@@ -273,10 +274,10 @@ void displayInit() {
     canvas.setTextColor(COL_BLACK, COL_WHITE);
 
     if (SPIFFS.begin(true)) {
-        if (SPIFFS.exists("/GenSenRounded-R.ttf")) {
-            const bool inMemory = fontMemoryLoad(SPIFFS, "/GenSenRounded-R.ttf");
-            if (inMemory) canvas.loadFont("/GenSenRounded-R.ttf", fontMemory());
-            else canvas.loadFont("/GenSenRounded-R.ttf", SPIFFS);
+        if (SPIFFS.exists(FONT_FILE)) {
+            const bool inMemory = fontMemoryLoad(SPIFFS, FONT_FILE);
+            if (inMemory) canvas.loadFont(FONT_FILE, fontMemory());
+            else canvas.loadFont(FONT_FILE, SPIFFS);
             fontLoaded = true;
             Serial.printf("[Display] TTF font loaded from %s\n", inMemory ? "memory" : "SPIFFS (slow)");
         } else {
