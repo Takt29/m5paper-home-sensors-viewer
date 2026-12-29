@@ -344,6 +344,14 @@ static void text_wraps_and_truncates_whole_characters() {
     assertLines({}, fitText("", 60, 2, fakeWidth));
 }
 
+static void text_lines_do_not_start_or_end_with_the_wrong_mark() {
+    assertLines({"あい", "うー"}, fitText("あいうー", 60, 2, fakeWidth));
+    assertLines({"あい", "う。」"}, fitText("あいう。」", 60, 2, fakeWidth));
+    assertLines({"あい", "「う」"}, fitText("あい「う」", 60, 2, fakeWidth));
+    assertLines({"あい", "うっ…"}, fitText("あいうっかり", 60, 2, fakeWidth));
+    assertLines({"ーーー", "ー"}, fitText("ーーーー", 60, 2, fakeWidth));  // Nowhere better to break
+}
+
 static void text_replaces_undrawable_characters() {
     TEST_ASSERT_EQUAL_STRING("A – B™", textForDisplay("A – B™").c_str());
     TEST_ASSERT_EQUAL_STRING("夏□ x", textForDisplay(" 夏🎆\n\n x ").c_str());
@@ -373,6 +381,7 @@ int main() {
     RUN_TEST(http_waits_for_the_whole_message);
     RUN_TEST(data_frames_split_and_reject_bad_sizes);
     RUN_TEST(text_wraps_and_truncates_whole_characters);
+    RUN_TEST(text_lines_do_not_start_or_end_with_the_wrong_mark);
     RUN_TEST(text_replaces_undrawable_characters);
     return UNITY_END();
 }

@@ -65,6 +65,18 @@ std::string textForDisplay(const std::string& text) {
     return out;
 }
 
+// Japanese lines must not start with these, nor end with an opening bracket.
+static bool cannotStartLine(const std::string& c) {
+    static const std::string MARKS =
+        "ー、。，．・：；！？…〜々」』）】〕〉》”’ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ),.:;!?]";
+    return c != " " && MARKS.find(c) != std::string::npos;
+}
+
+static bool cannotEndLine(const std::string& c) {
+    static const std::string MARKS = "「『（【〔〈《“‘([";
+    return MARKS.find(c) != std::string::npos;
+}
+
 std::vector<std::string> fitText(const std::string& text, int maxWidth, size_t maxLines,
                                  const CharWidth& width) {
     struct Glyph {
@@ -108,6 +120,10 @@ std::vector<std::string> fitText(const std::string& text, int maxWidth, size_t m
             const bool insideWord = end > start && glyphs[end].text.size() < 3 &&
                                     glyphs[end].text != " " && glyphs[end - 1].text.size() < 3;
             if (insideWord && breakAt > start) end = breakAt;
+            size_t better = end;
+            while (better > start && (cannotStartLine(glyphs[better].text) ||
+                                      cannotEndLine(glyphs[better - 1].text))) --better;
+            if (better > start) end = better;
             if (end == start) ++end;  // Always advance, even past an oversized glyph.
         }
         std::string line;
