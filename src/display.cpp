@@ -1,6 +1,7 @@
 #include "display.h"
 #include "config.h"
 #include "font_memory.h"
+#include "frame_diff.h"
 #include "text_layout.h"
 #include <SPIFFS.h>
 #include <time.h>
@@ -40,8 +41,6 @@ static const int LOWER_TOP       = 496;
 static const int NOW_PLAYING_TOP = 694;
 static const int WEATHER_TOP     = 716;
 
-// Repeated partial refreshes leave ghosts, so clear them once in a while.
-static const int FULL_REFRESH_EVERY = 12;
 // The forecast is fetched hourly; show its age only when that keeps failing.
 static const int WEATHER_LATE_SEC = 2 * 3600;
 
@@ -444,27 +443,47 @@ static void drawHeader(time_t now) {
     canvas.fillRect(MARGIN, 68, SCREEN_W - MARGIN * 2, 4, COL_BLACK);
 }
 
-// Flashes only what changed its layout; everything else is refreshed without a flash.
-static void refreshScreen(bool playing, bool alert) {
+static FrameDiff& frameDiff() {
+    static FrameDiff diff(SCREEN_W, SCREEN_H);  // Created late: it needs PSRAM.
+    return diff;
+}
+
+// Sends and refreshes only the parts of the canvas that differ from the screen.
+static void refreshScreen(bool playing, bool alert, time_t now) {
     static bool wasPlaying = false;
     static bool wasAlert = false;
-    static int partialRefreshes = FULL_REFRESH_EVERY;
-
-    canvas.pushCanvas(0, 0, UPDATE_MODE_NONE);  // Transfers the image only
-    if (alert != wasAlert || partialRefreshes >= FULL_REFRESH_EVERY) {
-        M5.EPD.UpdateArea(0, 0, SCREEN_W, SCREEN_H, UPDATE_MODE_GC16);
-        partialRefreshes = 0;
-    } else {
-        ++partialRefreshes;
-        if (playing != wasPlaying) {
-            M5.EPD.UpdateArea(0, LOWER_TOP, SCREEN_W, SCREEN_H - LOWER_TOP, UPDATE_MODE_GC16);
-            M5.EPD.UpdateArea(0, 0, SCREEN_W, LOWER_TOP, UPDATE_MODE_GL16);
-        } else {
-            M5.EPD.UpdateArea(0, 0, SCREEN_W, SCREEN_H, UPDATE_MODE_GL16);
-        }
-    }
+    static int lastDay = -1;
+    FrameDiff& diff = frameDiff();
+    struct tm t;
+    localtime_r(&now, &t);
+    // Repaint everything once a day, in case the panel no longer matches what was sent.
+    if (t.tm_yday != lastDay) diff.flashAll();
+    if (playing != wasPlaying) diff.flash(LOWER_TOP, SCREEN_H - LOWER_TOP);
+    if (alert != wasAlert) diff.flash(CARD_TOP, CARD_H);
+    lastDay = t.tm_yday;
     wasPlaying = playing;
     wasAlert = alert;
+
+    const uint32_t startedAt = millis();
+    const std::vector<FrameRegion> regions = diff.update(static_cast<const uint8_t*>(canvas.frameBuffer()));
+    const uint32_t comparedAt = millis();
+    bool ok = true;
+    for (const FrameRegion& r : regions) {
+        ok = M5.EPD.WritePartGram4bpp(r.x, r.y, r.width, r.height, diff.pixels(r).data()) == M5EPD_OK && ok;
+    }
+    const uint32_t sentAt = millis();
+    for (const FrameRegion& r : regions) {
+        ok = M5.EPD.UpdateArea(r.x, r.y, r.width, r.height,
+                               r.flash ? UPDATE_MODE_GC16 : UPDATE_MODE_GL16) == M5EPD_OK && ok;
+        Serial.printf("[Display] %s (%d, %d) %d x %d\n", r.flash ? "Flash" : "Refresh", r.x, r.y, r.width, r.height);
+    }
+    Serial.printf("[Display] Compared in %lu ms, sent in %lu ms, refresh queued in %lu ms\n",
+                  (unsigned long)(comparedAt - startedAt), (unsigned long)(sentAt - comparedAt),
+                  (unsigned long)(millis() - sentAt));
+    if (!ok) {
+        Serial.println("[Display] Transfer failed; will repaint everything next time");
+        diff.flashAll();
+    }
 }
 
 void displayInit() {
@@ -522,14 +541,15 @@ void displayDraw(const ScreenData& data, time_t now) {
         drawOutdoor(data.outdoor, data.outdoorRange, now);
         drawWeather(data.weather, now);
     }
-    refreshScreen(playing, needsVentilation(data.co2, now));
+    refreshScreen(playing, needsVentilation(data.co2, now), now);
 }
 
 #ifdef DEBUG_CONSOLE
 // Run-length encoded 4-bit pixels: "#F <offset> <value><count>..." in hexadecimal.
 void displayDumpFrame() {
-    const uint8_t* frame = static_cast<const uint8_t*>(canvas.frameBuffer());
-    const size_t size = SCREEN_W * SCREEN_H / 2;
+    // What was sent to the panel, not the canvas, so that a missed change is visible.
+    const std::vector<uint8_t>& frame = frameDiff().panel();
+    const size_t size = frame.size();
     size_t offset = 0;
     Serial.printf("#BEGIN %d %d\n", SCREEN_W, SCREEN_H);
     while (offset < size) {
