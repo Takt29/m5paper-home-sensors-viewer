@@ -28,6 +28,6 @@
 // --- Data staleness ---
 #define DATA_STALE_SEC 1800  // 30分間データ未取得でハイフン表示
 
-// --- CO2 thresholds for face icon (3段階) ---
+// --- CO2 thresholds (グラフの点線 / 白黒反転) ---
 #define CO2_GOOD 1000
 #define CO2_WARNING 1500

@@ -19,27 +19,26 @@ static const int TEXT_X = MARGIN + 8;
 static const int RIGHT = SCREEN_W - MARGIN;
 
 static const char FONT_FILE[] = "/GenSenRoundedJP-R.ttf";
-static const int FONT_WINDOW  = 18;  // Four-hour rain while a song is playing
 static const int FONT_NOTE    = 20;
 static const int FONT_LABEL   = 24;
 static const int FONT_SECT    = 32;
 static const int FONT_UNIT    = 36;
-static const int FONT_STATE   = 44;
+static const int FONT_HIGH_LOW = 44;
 static const int FONT_SMALL_VALUE = 48;
 static const int FONT_FORECAST = 52;
+static const int FONT_TITLE   = 60;
 static const int FONT_VALUE   = 80;
-static const int FONT_DAILY_RAIN = 84;
-static const int FONT_CO2VAL  = 104;
-static const int FONT_TITLE   = FONT_SMALL_VALUE;
-static const int FONT_ARTIST  = FONT_SECT;
+static const int FONT_CO2VAL  = 96;
+static const int FONT_DAILY_RAIN = 120;
+static const int FONT_ARTIST  = FONT_SMALL_VALUE;
 static const int FONT_ALBUM   = FONT_LABEL;
 
 // The room section above LOWER_TOP is the same whether or not a song is playing.
 static const int CARD_TOP        = 126;
-static const int CARD_H          = 226;
-static const int LOWER_TOP       = 496;
-static const int NOW_PLAYING_TOP = 694;
-static const int WEATHER_TOP     = 716;
+static const int CARD_H          = 134;
+static const int LOWER_TOP       = 396;
+static const int NOW_PLAYING_TOP = 582;
+static const int WEATHER_TOP     = 604;
 
 // The forecast is fetched hourly; show its age only when that keeps failing.
 static const int WEATHER_LATE_SEC = 2 * 3600;
@@ -164,11 +163,11 @@ static void drawWeatherValue(int centerX, int bottomY, int size, const char* val
 static void drawForecastTemperature(int centerX, const char* label, bool available, int value) {
     setFontSize(FONT_LABEL);
     canvas.setTextDatum(TC_DATUM);
-    canvas.drawString(label, centerX, WEATHER_TOP + 140);
+    canvas.drawString(label, centerX, WEATHER_TOP + 212);
     char text[12];
     if (available) snprintf(text, sizeof(text), "%d", value);
     else snprintf(text, sizeof(text), "--");
-    drawWeatherValue(centerX, WEATHER_TOP + 224, FONT_FORECAST, text, "°C");
+    drawWeatherValue(centerX, WEATHER_TOP + 304, FONT_FORECAST, text, "°C");
 }
 
 static void formatProbability(char* text, size_t size, int probability) {
@@ -186,24 +185,24 @@ static void drawWeather(const DisplayWeatherData& weather, time_t now) {
     canvas.fillRect(MARGIN, WEATHER_TOP, SCREEN_W - 2 * MARGIN, 2, COL_BLACK);
     setFontSize(FONT_SECT);
     canvas.setTextDatum(TL_DATUM);
-    canvas.drawString(weather.tomorrow ? "明日の天気" : "今日の天気", TEXT_X, WEATHER_TOP + 12);
+    canvas.drawString(weather.tomorrow ? "明日の天気" : "今日の天気", TEXT_X, WEATHER_TOP + 14);
     // Two columns share a bottom row: temperatures left, four-hour rain right.
-    drawWeatherIcon(90, WEATHER_TOP + 44, 96, weather.icon);
+    drawWeatherIcon(71, WEATHER_TOP + 56, 144, weather.icon);
     drawForecastTemperature(82, "最高", weather.hasMaxTemp, weather.maxTemp);
     drawForecastTemperature(204, "最低", weather.hasMinTemp, weather.minTemp);
-    canvas.drawLine(270, WEATHER_TOP + 50, 270, WEATHER_TOP + 210, COL_GRAY_DIV);
+    canvas.drawLine(270, WEATHER_TOP + 54, 270, WEATHER_TOP + 290, COL_GRAY_DIV);
     setFontSize(FONT_LABEL);
     canvas.setTextDatum(TC_DATUM);
-    canvas.drawString("降水確率", 400, WEATHER_TOP + 18);
-    drawProbability(400, WEATHER_TOP + 140, FONT_DAILY_RAIN, weather.probability);
-    canvas.drawLine(400, WEATHER_TOP + 142, 400, WEATHER_TOP + 210, COL_GRAY_DIV);
+    canvas.drawString("降水確率", 400, WEATHER_TOP + 22);
+    drawProbability(400, WEATHER_TOP + 184, FONT_DAILY_RAIN, weather.probability);
+    canvas.drawLine(400, WEATHER_TOP + 216, 400, WEATHER_TOP + 290, COL_GRAY_DIV);
 
     for (int i = 0; i < 2; ++i) {
         const int centerX = 342 + i * 116;
         setFontSize(FONT_LABEL);
         canvas.setTextDatum(TC_DATUM);
-        canvas.drawString(weather.windowLabel[i], centerX, WEATHER_TOP + 140);
-        drawProbability(centerX, WEATHER_TOP + 224, FONT_FORECAST, weather.windowProbability[i]);
+        canvas.drawString(weather.windowLabel[i], centerX, WEATHER_TOP + 212);
+        drawProbability(centerX, WEATHER_TOP + 304, FONT_FORECAST, weather.windowProbability[i]);
     }
     setFontSize(FONT_NOTE);
     canvas.setTextDatum(TL_DATUM);
@@ -281,10 +280,11 @@ static bool needsVentilation(const DisplaySensorData& co2, time_t now) {
 }
 
 static void drawCO2Graph(const Co2History& history, time_t now, int ink) {
-    const int left = MARGIN + 20;
-    const int top = CARD_TOP + 152;
-    const Co2Graph graph = history.graph(now, SCREEN_W - 2 * left, 64, CO2_GOOD);
-    for (int x = left; x < SCREEN_W - left; x += 12) {
+    const int left = 304;  // Right of a four-digit value
+    const int right = RIGHT - 20;
+    const int top = CARD_TOP + 46;
+    const Co2Graph graph = history.graph(now, right - left, 72, CO2_GOOD);
+    for (int x = left; x < right; x += 12) {
         canvas.fillRect(x, top + graph.guideY, 6, 2, COL_GRAY_DIV);
     }
     for (size_t i = 0; i < graph.points.size(); ++i) {
@@ -299,30 +299,22 @@ static void drawCO2Card(const DisplaySensorData& co2, const Co2History& history,
     const bool alert = needsVentilation(co2, now);
     const int ink = alert ? COL_WHITE : COL_BLACK;
     const int width = SCREEN_W - 2 * MARGIN;
-    if (alert) {
-        canvas.fillRoundRect(MARGIN, CARD_TOP, width, CARD_H, 10, COL_BLACK);
-    } else {
-        canvas.drawRoundRect(MARGIN, CARD_TOP, width, CARD_H, 10, COL_BLACK);
-        canvas.drawRoundRect(MARGIN + 1, CARD_TOP + 1, width - 2, CARD_H - 2, 9, COL_BLACK);
-    }
+    if (alert) canvas.fillRoundRect(MARGIN, CARD_TOP, width, CARD_H, 10, COL_BLACK);
     canvas.setTextColor(ink, alert ? COL_BLACK : COL_WHITE);
 
     const int left = MARGIN + 20;
-    const int right = RIGHT - 20;
-    const int baseline = CARD_TOP + 134;
     char text[8] = "---";
     if (fresh) snprintf(text, sizeof(text), "%d", co2.co2);
-    drawText("CO2濃度", left, CARD_TOP + 34, FONT_LABEL);
-    const int valueWidth = drawText(text, left, baseline, FONT_CO2VAL);
-    drawText("ppm", left + valueWidth + 8, baseline, FONT_SECT);
-    if (fresh) {
-        const char* state = alert ? "換気" : co2.co2 > CO2_GOOD ? "注意" : "良好";
-        drawText(state, right, CARD_TOP + 86, FONT_STATE, Align::Right);
-        const Co2Trend trend = history.trend(now);
-        if (trend != Co2Trend::Unknown) {
-            drawText(trend == Co2Trend::Rising ? "↑ 上昇中" : trend == Co2Trend::Falling ? "↓ 下降中" : "→ 横ばい",
-                     right, CARD_TOP + 130, FONT_LABEL, Align::Right);
-        }
+    drawText("CO2濃度 (ppm)", left, CARD_TOP + 32, FONT_LABEL);
+    drawText(text, left, CARD_TOP + 118, FONT_CO2VAL);
+    // The background of the value covers the bottom edge of the card and a little below it.
+    canvas.fillRect(left, CARD_TOP + CARD_H, width - 40, FONT_CO2VAL / 4, COL_WHITE);
+    canvas.drawRoundRect(MARGIN, CARD_TOP, width, CARD_H, 10, COL_BLACK);
+    canvas.drawRoundRect(MARGIN + 1, CARD_TOP + 1, width - 2, CARD_H - 2, 9, COL_BLACK);
+    const Co2Trend trend = history.trend(now);
+    if (fresh && trend != Co2Trend::Unknown) {
+        drawText(trend == Co2Trend::Rising ? "↑ 上昇中" : trend == Co2Trend::Falling ? "↓ 下降中" : "→ 横ばい",
+                 RIGHT - 20, CARD_TOP + 32, FONT_LABEL, Align::Right);
     }
     drawCO2Graph(history, now, ink);
     canvas.setTextColor(COL_BLACK, COL_WHITE);
@@ -337,7 +329,7 @@ static void drawRoom(const DisplaySensorData& co2, const Co2History& history, ti
         drawBoxedNote(RIGHT, 110, note);
     }
     drawCO2Card(co2, history, now);
-    drawLargeSensorRow(394, formatSensor(co2, fresh));
+    drawLargeSensorRow(296, formatSensor(co2, fresh));
     canvas.fillRect(MARGIN, LOWER_TOP, SCREEN_W - 2 * MARGIN, 1, COL_BLACK);
 }
 
@@ -346,61 +338,55 @@ static void drawRoom(const DisplaySensorData& co2, const Co2History& history, ti
 static void drawOutdoor(const DisplaySensorData& outdoor, const DailyRange& range, time_t now) {
     const bool fresh = isDataFresh(outdoor, now);
     char note[40];
-    drawText(OUTDOOR_METER_LOCATION, TEXT_X, 542, FONT_SECT);
+    drawText(OUTDOOR_METER_LOCATION, TEXT_X, LOWER_TOP + 46, FONT_SECT);
     if (!fresh) {
         formatSilence(note, sizeof(note), outdoor, now);
-        drawBoxedNote(RIGHT, 540, note);
+        drawBoxedNote(RIGHT, LOWER_TOP + 44, note);
     } else if (formatRange(note, sizeof(note), range, now)) {
-        drawText(note, RIGHT, 540, FONT_LABEL, Align::Right);
+        drawText(note, RIGHT, LOWER_TOP + 44, FONT_LABEL, Align::Right);
     }
-    drawLargeSensorRow(584, formatSensor(outdoor, fresh));
+    drawLargeSensorRow(LOWER_TOP + 92, formatSensor(outdoor, fresh));
 }
 
 // ---------- Lower half, while a song is playing ----------
 
-static void drawSmallValue(int x, int baseline, const char* label, const char* value, const char* unit) {
-    drawText(label, x, baseline, FONT_LABEL);
-    const int width = drawText(value, x + 56, baseline, FONT_SMALL_VALUE);
-    drawText(unit, x + 56 + width + 3, baseline, FONT_LABEL);
+static void drawRainChance(int x, const char* label, int probability) {
+    const int baseline = LOWER_TOP + 168;
+    char text[8];
+    formatProbability(text, sizeof(text), probability);
+    drawText(label, x, LOWER_TOP + 122, FONT_LABEL);
+    const int width = drawText(text, x, baseline, FONT_SMALL_VALUE);
+    drawText("%", x + width + 3, baseline, FONT_LABEL);
 }
 
-static void drawOutdoorAndWeather(const DisplaySensorData& outdoor, const DailyRange& range,
-                                  const DisplayWeatherData& weather, time_t now) {
-    const int row1 = 597;
-    const int row2 = 648;
-    const int row3 = 680;
+static void drawOutdoorAndWeather(const DisplaySensorData& outdoor, const DisplayWeatherData& weather,
+                                  time_t now) {
+    const int heading = LOWER_TOP + 42;
+    const int valueBaseline = LOWER_TOP + 134;
     const bool fresh = isDataFresh(outdoor, now);
-    const SensorText sensor = formatSensor(outdoor, fresh);
     char text[40];
-    drawText(OUTDOOR_METER_LOCATION, TEXT_X, 542, FONT_SECT);
-    drawSmallValue(TEXT_X, row1, "気温", sensor.temperature, "°C");
-    drawSmallValue(TEXT_X, row2, "湿度", sensor.humidity, "%");
+    drawText(OUTDOOR_METER_LOCATION, TEXT_X, heading, FONT_SECT);
+    const int width = drawText(formatSensor(outdoor, fresh).temperature, TEXT_X, valueBaseline, FONT_VALUE);
+    drawText("°C", TEXT_X + width + 4, valueBaseline, FONT_SECT);
     if (!fresh) {
         formatSilence(text, sizeof(text), outdoor, now);
-        drawText(text, TEXT_X, row3, FONT_NOTE);
-    } else if (formatRange(text, sizeof(text), range, now)) {
-        drawText(text, TEXT_X, row3, FONT_NOTE);
+        drawText(text, TEXT_X, LOWER_TOP + 170, FONT_LABEL);
     }
 
-    canvas.drawLine(262, LOWER_TOP + 18, 262, NOW_PLAYING_TOP - 14, COL_GRAY_DIV);
+    canvas.drawLine(262, LOWER_TOP + 18, 262, NOW_PLAYING_TOP - 12, COL_GRAY_DIV);
 
     const int x = 280;
-    drawText(weather.tomorrow ? "明日の天気" : "今日の天気", x, 542, FONT_SECT);
-    drawWeatherIcon(x - 2, row1 - 40, 48, weather.icon);
+    const int row = LOWER_TOP + 92;
+    drawText(weather.tomorrow ? "明日の天気" : "今日の天気", x, heading, FONT_SECT);
+    drawWeatherIcon(x - 2, row - 40, 48, weather.icon);
     char high[12] = "--";
     char low[12] = "--";
     if (weather.hasMaxTemp) snprintf(high, sizeof(high), "%d", weather.maxTemp);
     if (weather.hasMinTemp) snprintf(low, sizeof(low), "%d", weather.minTemp);
     snprintf(text, sizeof(text), "%s/%s°", high, low);
-    drawText(text, x + 56, row1, FONT_STATE);
-    formatProbability(text, sizeof(text), weather.probability);
-    drawSmallValue(x, row2, "降水", text, "%");
-    for (int i = 0; i < 2; ++i) {
-        char probability[8];
-        formatProbability(probability, sizeof(probability), weather.windowProbability[i]);
-        snprintf(text, sizeof(text), "%s %s%%", weather.windowLabel[i], probability);
-        drawText(text, i == 0 ? x : RIGHT, row3, FONT_WINDOW, i == 0 ? Align::Left : Align::Right);
-    }
+    drawText(text, x + 56, row, FONT_HIGH_LOW);
+    drawRainChance(x, "降水確率", weather.probability);
+    drawRainChance(x + 122, weather.windowLabel[0], weather.windowProbability[0]);
 }
 
 // M5EPD's textWidth() returns zero for TTF fonts, so take the advance from drawString().
@@ -408,7 +394,7 @@ static void drawOutdoorAndWeather(const DisplaySensorData& outdoor, const DailyR
 static std::vector<std::string> fitToScreen(const std::string& text, int fontSize, size_t maxLines) {
     setFontSize(fontSize);
     canvas.setTextDatum(TL_DATUM);
-    return fitText(textForDisplay(text), SCREEN_W - 2 * MARGIN - 16, maxLines,
+    return fitText(textForDisplay(text), RIGHT - TEXT_X, maxLines,
                    [](const std::string& c) { return (int)canvas.drawString(c.c_str(), 0, 0); });
 }
 
@@ -420,16 +406,17 @@ struct SongLines {
 
 static void drawNowPlaying(const SongLines& song) {
     canvas.fillRect(MARGIN, NOW_PLAYING_TOP, SCREEN_W - 2 * MARGIN, 4, COL_BLACK);
-    int y = NOW_PLAYING_TOP + 62;
+    int y = NOW_PLAYING_TOP;
     for (const std::string& line : song.title) {
+        y += 66;
         drawText(line.c_str(), TEXT_X, y, FONT_TITLE);
-        y += 60;
     }
-    y -= 4;
+    y += 5;
     for (const std::string& line : song.artist) {
+        y += 52;
         drawText(line.c_str(), TEXT_X, y, FONT_ARTIST);
-        y += 39;
     }
+    y += 36;
     for (const std::string& line : song.album) drawText(line.c_str(), TEXT_X, y, FONT_ALBUM);
     drawText("天気: Open-Meteo.com", RIGHT, 950, FONT_NOTE, Align::Right);
 }
@@ -507,17 +494,17 @@ void displayInit() {
 
     if (fontLoaded) {
         // Each size once, with the number of glyphs to keep rendered.
-        canvas.createRender(FONT_WINDOW, 32);
         canvas.createRender(FONT_NOTE, 64);
         canvas.createRender(FONT_LABEL, 128);
         canvas.createRender(FONT_SECT, 128);
         canvas.createRender(FONT_UNIT, 32);
-        canvas.createRender(FONT_STATE, 32);
-        canvas.createRender(FONT_SMALL_VALUE, 64);
+        canvas.createRender(FONT_HIGH_LOW, 16);
+        canvas.createRender(FONT_SMALL_VALUE, 128);
         canvas.createRender(FONT_FORECAST, 16);
+        canvas.createRender(FONT_TITLE, 64);
         canvas.createRender(FONT_VALUE, 32);
-        canvas.createRender(FONT_DAILY_RAIN, 16);
         canvas.createRender(FONT_CO2VAL, 16);
+        canvas.createRender(FONT_DAILY_RAIN, 16);
     }
 }
 
@@ -526,8 +513,8 @@ void displayDraw(const ScreenData& data, time_t now) {
     canvas.setTextColor(COL_BLACK, COL_WHITE);
     SongLines song;
     if (playing) {
-        song.title = fitToScreen(data.nowPlaying.title, FONT_TITLE, 2);
-        song.artist = fitToScreen(data.nowPlaying.artist, FONT_ARTIST, 1);
+        song.title = fitToScreen(data.nowPlaying.title, FONT_TITLE, 3);
+        song.artist = fitToScreen(data.nowPlaying.artist, FONT_ARTIST, 2);
         song.album = fitToScreen(data.nowPlaying.album, FONT_ALBUM, 1);
     }
 
@@ -535,7 +522,7 @@ void displayDraw(const ScreenData& data, time_t now) {
     drawHeader(now);
     drawRoom(data.co2, data.co2History, now);
     if (playing) {
-        drawOutdoorAndWeather(data.outdoor, data.outdoorRange, data.weather, now);
+        drawOutdoorAndWeather(data.outdoor, data.weather, now);
         drawNowPlaying(song);
     } else {
         drawOutdoor(data.outdoor, data.outdoorRange, now);
