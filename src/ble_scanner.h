@@ -13,9 +13,11 @@ struct SensorData {
                    hasData(false), receivedAtMs(0) {}
 };
 
-void bleInit();
-void bleScan(int durationSec);
-void bleStop();
+// Bluetooth runs only during a scan: its memory is needed for HTTPS in between.
+// Starts a background scan. False if it could not be started.
+bool bleStartScan(int durationSec);
+// Returns true once after each scan ends. The data below is stable until the next scan.
+bool bleScanFinished();
 
 SensorData& getCO2SensorData();
 SensorData& getOutdoorMeterData();
