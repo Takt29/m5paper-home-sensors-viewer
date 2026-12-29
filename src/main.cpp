@@ -13,6 +13,8 @@
 
 static DisplaySensorData co2Sensor = {};
 static DisplaySensorData outdoorSensor = {};
+static Co2History co2History;
+static DailyRange outdoorRange;
 static WeatherCache weatherCache = {};
 static NowPlayingView nowPlayingView;
 static bool ntpSyncPending = true;
@@ -127,7 +129,8 @@ static void updateNetworkData() {
     }
 }
 
-static void storeSensor(const char* name, const SensorData& scan, DisplaySensorData& stored) {
+// Returns whether the scan received new data.
+static bool storeSensor(const char* name, const SensorData& scan, DisplaySensorData& stored) {
     const time_t now = time(nullptr);
     if (scan.hasData) {
         stored.temperature     = scan.temperature;
@@ -140,15 +143,16 @@ static void storeSensor(const char* name, const SensorData& scan, DisplaySensorD
                   name, stored.temperature, stored.humidity, stored.co2,
                   scan.hasData ? "updated" : "no new data, using cached",
                   stored.updateTimestamp ? (long)(now - stored.updateTimestamp) : -1L);
+    return scan.hasData;
 }
 
 static void draw() {
     const time_t now = time(nullptr);
-    const uint32_t battVoltage = M5.getBatteryVoltage();
-    const int batteryPct = constrain((int)(battVoltage - 3300) * 100 / 1050, 0, 100);
     const uint32_t startedAt = millis();
-    displayDraw(co2Sensor, outdoorSensor, weatherForDisplay(weatherCache, now),
-                nowPlayingView.visible(), now, batteryPct);
+    ScreenData screen = {co2Sensor, co2History, outdoorSensor, outdoorRange,
+                         weatherForDisplay(weatherCache, now), nowPlayingView.visible()};
+    debugScreen(screen, now);
+    displayDraw(screen, now);
     Serial.printf("[Display] Drawn in %lu ms (heap=%u, min=%u, psram=%u, uptime=%lus)\n",
                   (unsigned long)(millis() - startedAt),
                   heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
@@ -159,7 +163,7 @@ static void draw() {
 void setup() {
     // Wi-Fi, Bluetooth and TLS compete for internal RAM; move other allocations to PSRAM.
     heap_caps_malloc_extmem_enable(512);
-    M5.begin(false, false, true, true, true);
+    M5.begin(false, false, true, false, true);
 
     setenv("TZ", "JST-9", 1);
     tzset();
@@ -192,8 +196,12 @@ void loop() {
     bool redraw = false;
 
     if (bleScanFinished()) {
-        storeSensor("CO2", getCO2SensorData(), co2Sensor);
-        storeSensor("Outdoor", getOutdoorMeterData(), outdoorSensor);
+        if (storeSensor("CO2", getCO2SensorData(), co2Sensor)) {
+            co2History.add(co2Sensor.updateTimestamp, co2Sensor.co2);
+        }
+        if (storeSensor("Outdoor", getOutdoorMeterData(), outdoorSensor)) {
+            outdoorRange.add(outdoorSensor.updateTimestamp, outdoorSensor.temperature);
+        }
         displayReady = true;
         redraw = true;
     }
@@ -207,7 +215,7 @@ void loop() {
 
     NowPlaying nowPlaying;
     bool connected = airplayGetNowPlaying(nowPlaying);
-    debugConsole(connected, nowPlaying);
+    if (debugConsole(connected, nowPlaying)) redraw = true;
     if (nowPlayingView.update(connected, nowPlaying, millis())) redraw = true;
 
     if (redraw && displayReady) draw();

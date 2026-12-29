@@ -4,6 +4,7 @@
 #include "text_layout.h"
 #include <SPIFFS.h>
 #include <time.h>
+#include <algorithm>
 
 static M5EPD_Canvas canvas(&M5.EPD);
 static bool fontLoaded = false;
@@ -13,40 +14,42 @@ static const char* WEEKDAY_JP[] = {"日", "月", "火", "水", "木", "金", "�
 static const int SCREEN_W = 540;
 static const int SCREEN_H = 960;
 static const int MARGIN = 24;
+static const int TEXT_X = MARGIN + 8;
+static const int RIGHT = SCREEN_W - MARGIN;
 
 static const char FONT_FILE[] = "/GenSenRoundedJP-R.ttf";
-static const int FONT_DATE   = 32;
-static const int FONT_BATT   = 24;
-static const int FONT_SECT   = 32;
-static const int FONT_TAG    = 20;
-static const int FONT_LABEL  = 24;
-static const int FONT_VALUE  = 80;
-static const int FONT_CO2VAL = 104;
-static const int FONT_CO2LBL = 24;
-static const int FONT_UNIT   = 36;
-static const int FONT_UPDATE = 20;
+static const int FONT_WINDOW  = 18;  // Four-hour rain while a song is playing
+static const int FONT_NOTE    = 20;
+static const int FONT_LABEL   = 24;
+static const int FONT_SECT    = 32;
+static const int FONT_UNIT    = 36;
+static const int FONT_STATE   = 44;
+static const int FONT_SMALL_VALUE = 48;
 static const int FONT_FORECAST = 52;
+static const int FONT_VALUE   = 80;
 static const int FONT_DAILY_RAIN = 84;
-static const int FONT_WINDOW_RAIN = 52;
-static const int WEATHER_TOP = 716;
+static const int FONT_CO2VAL  = 104;
+static const int FONT_TITLE   = FONT_SMALL_VALUE;
+static const int FONT_ARTIST  = FONT_SECT;
+static const int FONT_ALBUM   = FONT_LABEL;
 
-// Compact layout, used while a song is playing
-static const int FONT_COMPACT = 48;
-static const int FONT_TITLE   = 56;
-static const int FONT_ARTIST  = 40;
-static const int FONT_ALBUM   = 32;
-static const int COMPACT_CO2_TOP     = 86;
-static const int COMPACT_OUTDOOR_TOP = 216;
-static const int COMPACT_WEATHER_TOP = 336;
-static const int NOW_PLAYING_TOP     = 546;
+// The room section above LOWER_TOP is the same whether or not a song is playing.
+static const int CARD_TOP        = 126;
+static const int CARD_H          = 226;
+static const int LOWER_TOP       = 496;
+static const int NOW_PLAYING_TOP = 694;
+static const int WEATHER_TOP     = 716;
 
 // Repeated partial refreshes leave ghosts, so clear them once in a while.
 static const int FULL_REFRESH_EVERY = 12;
+// The forecast is fetched hourly; show its age only when that keeps failing.
+static const int WEATHER_LATE_SEC = 2 * 3600;
 
 static const int COL_BLACK = 15;
 static const int COL_WHITE = 0;
-static const int COL_GRAY_BG = 1;
 static const int COL_GRAY_DIV = 6;
+
+enum class Align { Left, Right };
 
 static void setFontSize(int size) {
     canvas.setTextSize(size);
@@ -55,77 +58,42 @@ static void setFontSize(int size) {
     canvas.setTextFillMargin(0, 0, 0, 0);
 }
 
-static void drawBatteryIcon(int x, int y, int pct) {
-    canvas.drawRect(x, y, 28, 16, COL_BLACK);
-    canvas.fillRect(x + 28, y + 4, 4, 8, COL_BLACK);
-    int fillW = (int)(24.0f * pct / 100.0f);
-    if (fillW < 1) fillW = 1;
-    canvas.fillRect(x + 2, y + 2, fillW, 12, COL_BLACK);
+// Returns the width. x is the left or right edge, depending on align.
+static int drawText(const char* text, int x, int baseline, int size, Align align = Align::Left) {
+    setFontSize(size);
+    canvas.setTextDatum(align == Align::Left ? TL_DATUM : TR_DATUM);
+    // M5EPD puts the bottom of "g", a quarter of the size below the baseline in the bundled
+    // font, at the bottom of the text box.
+    return canvas.drawString(text, x, baseline - (size - (size + 3) / 4));
 }
 
-static void drawCO2Face(int cx, int cy, int r, uint16_t co2) {
-    canvas.drawCircle(cx, cy, r, COL_BLACK);
-    canvas.drawCircle(cx, cy, r - 1, COL_BLACK);
+static void drawBoxedNote(int rightX, int baseline, const char* text) {
+    const int padding = 12;
+    const int width = drawText(text, rightX - padding, baseline, FONT_LABEL, Align::Right) + padding * 2;
+    canvas.drawRoundRect(rightX - width, baseline - 28, width, 38, 8, COL_BLACK);
+}
 
-    int eyeY = cy - r / 3;
-    int eyeGap = r / 3;
-    canvas.fillCircle(cx - eyeGap, eyeY, 3, COL_BLACK);
-    canvas.fillCircle(cx + eyeGap, eyeY, 3, COL_BLACK);
-
-    int mouthY = cy + r / 4;
-    int mouthW = r / 3;
-    if (co2 <= CO2_GOOD) {
-        // 笑顔 (口が下向きのU字)
-        for (int dx = -mouthW; dx <= mouthW; dx++) {
-            int dy = -(dx * dx * 4) / (mouthW * mouthW);
-            canvas.drawPixel(cx + dx, mouthY + 6 + dy, COL_BLACK);
-            canvas.drawPixel(cx + dx, mouthY + 7 + dy, COL_BLACK);
-        }
-    } else if (co2 <= CO2_WARNING) {
-        // 注意 (まっすぐ)
-        canvas.drawLine(cx - mouthW, mouthY + 3, cx + mouthW, mouthY + 3, COL_BLACK);
-        canvas.drawLine(cx - mouthW, mouthY + 4, cx + mouthW, mouthY + 4, COL_BLACK);
-    } else {
-        // 危険 (口が上向きの逆U字)
-        for (int dx = -mouthW; dx <= mouthW; dx++) {
-            int dy = (dx * dx * 4) / (mouthW * mouthW);
-            canvas.drawPixel(cx + dx, mouthY + dy, COL_BLACK);
-            canvas.drawPixel(cx + dx, mouthY + dy + 1, COL_BLACK);
-        }
+static void drawThickLine(int x0, int y0, int x1, int y1, int color) {
+    const int steps = std::max(1, std::max(abs(x1 - x0), abs(y1 - y0)));
+    for (int i = 0; i <= steps; ++i) {
+        canvas.fillCircle(x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps, 2, color);
     }
 }
 
-static void drawTagRight(int rightX, int y, const char* text) {
-    setFontSize(FONT_TAG);
-    canvas.setTextDatum(TR_DATUM);
-    int px = 12, py = 6;
-    int tw = canvas.drawString(text, rightX - px, y + py + 4); // 日本語フォントの中心線のずれを調整 (TODO: フォントサイズを考慮する)
-    int th = FONT_TAG + 4;
-    int totalW = tw + px * 2;
-    canvas.drawRoundRect(rightX - totalW, y, totalW, th + py * 2, 8, COL_BLACK);
-}
+// ---------- Weather icons ----------
 
-static void drawLabeledValue(int x, int y,
-                             const char* label, const char* value,
-                             const char* unit) {
-    setFontSize(FONT_LABEL);
-    canvas.setTextDatum(TL_DATUM);
-    canvas.drawString(label, x, y);
+// Icons are designed on a 96 x 96 grid.
+struct IconScale {
+    int size;
+    int operator()(int length) const { return (length * size + 48) / 96; }
+};
 
-    setFontSize(FONT_VALUE);
-    canvas.setTextDatum(TL_DATUM);
-    int vw = canvas.drawString(value, x, y + FONT_LABEL + 8);
-
-    setFontSize(FONT_UNIT);
-    canvas.setTextDatum(BL_DATUM);
-    canvas.drawString(unit, x + vw + 4, y + FONT_LABEL + 8 + FONT_VALUE);
-}
-
-static void drawSun(int cx, int cy, int radius) {
-    for (int d = 0; d < 4; ++d) canvas.drawCircle(cx, cy, radius - d, COL_BLACK);
-    const int inner = radius + 6;
-    const int outer = radius + 14;
-    for (int d = -1; d <= 1; ++d) {
+static void drawSun(int cx, int cy, int radius, IconScale px) {
+    for (int d = 0; d < px(4); ++d) canvas.drawCircle(cx, cy, px(radius) - d, COL_BLACK);
+    const int inner = px(radius + 6);
+    const int outer = px(radius + 14);
+    const int width = px(3);
+    for (int d = -(width / 2); d < width - width / 2; ++d) {
         canvas.drawLine(cx + inner, cy + d, cx + outer, cy + d, COL_BLACK);
         canvas.drawLine(cx - inner, cy + d, cx - outer, cy + d, COL_BLACK);
         canvas.drawLine(cx + d, cy + inner, cx + d, cy + outer, COL_BLACK);
@@ -137,47 +105,50 @@ static void drawSun(int cx, int cy, int radius) {
     }
 }
 
-static void drawCloud(int x, int y) {
+static void drawCloud(int x, int y, IconScale px) {
     // Paint the silhouette, then its inset, so the lobes share one outline.
-    for (int inset : {0, 4}) {
+    for (int inset : {0, px(4)}) {
         const int color = inset == 0 ? COL_BLACK : COL_WHITE;
-        canvas.fillCircle(x + 25, y + 41, 19 - inset, color);
-        canvas.fillCircle(x + 47, y + 30, 25 - inset, color);
-        canvas.fillCircle(x + 71, y + 42, 18 - inset, color);
-        canvas.fillRect(x + 25, y + 38, 47, 22 - inset, color);
+        canvas.fillCircle(x + px(25), y + px(41), px(19) - inset, color);
+        canvas.fillCircle(x + px(47), y + px(30), px(25) - inset, color);
+        canvas.fillCircle(x + px(71), y + px(42), px(18) - inset, color);
+        canvas.fillRect(x + px(25), y + px(38), px(47), px(22) - inset, color);
     }
 }
 
-static void drawWeatherIcon(int x, int y, WeatherIcon icon) {
+static void drawWeatherIcon(int x, int y, int size, WeatherIcon icon) {
+    const IconScale px = {size};
     if (icon == WeatherIcon::Unknown) {
-        setFontSize(FONT_FORECAST);
+        setFontSize(size < 96 ? FONT_UNIT : FONT_FORECAST);
         canvas.setTextDatum(CC_DATUM);
-        canvas.drawString("--", x + 48, y + 48);
+        canvas.drawString("--", x + px(48), y + px(48));
         return;
     }
     if (icon == WeatherIcon::Sun) {
-        drawSun(x + 48, y + 48, 24);
+        drawSun(x + px(48), y + px(48), 24, px);
         return;
     }
-    if (icon == WeatherIcon::PartlyCloudy) drawSun(x + 25, y + 26, 12);
-    drawCloud(x, y + (icon == WeatherIcon::PartlyCloudy ? 14 : 4));
+    if (icon == WeatherIcon::PartlyCloudy) drawSun(x + px(25), y + px(26), 12, px);
+    drawCloud(x, y + px(icon == WeatherIcon::PartlyCloudy ? 14 : 4), px);
     if (icon == WeatherIcon::Rain) {
-        for (int dx : {26, 48, 70}) canvas.fillRoundRect(x + dx, y + 71, 5, 20, 2, COL_BLACK);
+        for (int dx : {26, 48, 70}) canvas.fillRoundRect(x + px(dx), y + px(71), px(5), px(20), px(2), COL_BLACK);
     } else if (icon == WeatherIcon::Snow) {
         for (int dx : {26, 48, 70}) {
-            canvas.fillRect(x + dx - 1, y + 73, 3, 15, COL_BLACK);
-            canvas.fillRect(x + dx - 7, y + 79, 15, 3, COL_BLACK);
-            canvas.drawLine(x + dx - 5, y + 75, x + dx + 5, y + 85, COL_BLACK);
-            canvas.drawLine(x + dx - 5, y + 85, x + dx + 5, y + 75, COL_BLACK);
+            canvas.fillRect(x + px(dx - 1), y + px(73), px(3), px(15), COL_BLACK);
+            canvas.fillRect(x + px(dx - 7), y + px(79), px(15), px(3), COL_BLACK);
+            canvas.drawLine(x + px(dx - 5), y + px(75), x + px(dx + 5), y + px(85), COL_BLACK);
+            canvas.drawLine(x + px(dx - 5), y + px(85), x + px(dx + 5), y + px(75), COL_BLACK);
         }
     } else if (icon == WeatherIcon::Fog) {
-        canvas.fillRoundRect(x + 12, y + 73, 72, 4, 2, COL_BLACK);
-        canvas.fillRoundRect(x + 20, y + 85, 56, 4, 2, COL_BLACK);
+        canvas.fillRoundRect(x + px(12), y + px(73), px(72), px(4), px(2), COL_BLACK);
+        canvas.fillRoundRect(x + px(20), y + px(85), px(56), px(4), px(2), COL_BLACK);
     } else if (icon == WeatherIcon::Thunder) {
-        canvas.fillTriangle(x + 49, y + 67, x + 35, y + 82, x + 53, y + 82, COL_BLACK);
-        canvas.fillTriangle(x + 43, y + 78, x + 61, y + 78, x + 43, y + 96, COL_BLACK);
+        canvas.fillTriangle(x + px(49), y + px(67), x + px(35), y + px(82), x + px(53), y + px(82), COL_BLACK);
+        canvas.fillTriangle(x + px(43), y + px(78), x + px(61), y + px(78), x + px(43), y + px(96), COL_BLACK);
     }
 }
+
+// ---------- Forecast, normal layout ----------
 
 static void drawWeatherValue(int centerX, int bottomY, int size, const char* value, const char* unit) {
     // M5EPD's textWidth() returns zero for TTF fonts; use drawString's advance.
@@ -201,36 +172,30 @@ static void drawForecastTemperature(int centerX, const char* label, bool availab
     drawWeatherValue(centerX, WEATHER_TOP + 224, FONT_FORECAST, text, "°C");
 }
 
+static void formatProbability(char* text, size_t size, int probability) {
+    if (probability >= 0) snprintf(text, size, "%d", probability);
+    else snprintf(text, size, "--");
+}
+
 static void drawProbability(int centerX, int bottomY, int size, int probability) {
     char text[8];
-    if (probability >= 0) snprintf(text, sizeof(text), "%d", probability);
-    else snprintf(text, sizeof(text), "--");
+    formatProbability(text, sizeof(text), probability);
     drawWeatherValue(centerX, bottomY, size, text, "%");
 }
 
-static void formatUpdated(char* text, size_t size, time_t updatedAt) {
-    if (updatedAt == 0) {
-        snprintf(text, size, "最終更新: --:--");
-        return;
-    }
-    struct tm t;
-    localtime_r(&updatedAt, &t);
-    snprintf(text, size, "最終更新: %02d:%02d", t.tm_hour, t.tm_min);
-}
-
-static void drawWeather(const DisplayWeatherData& weather) {
+static void drawWeather(const DisplayWeatherData& weather, time_t now) {
     canvas.fillRect(MARGIN, WEATHER_TOP, SCREEN_W - 2 * MARGIN, 2, COL_BLACK);
     setFontSize(FONT_SECT);
     canvas.setTextDatum(TL_DATUM);
-    canvas.drawString(weather.tomorrow ? "明日の天気" : "今日の天気", MARGIN, WEATHER_TOP + 12);
+    canvas.drawString(weather.tomorrow ? "明日の天気" : "今日の天気", TEXT_X, WEATHER_TOP + 12);
     // Two columns share a bottom row: temperatures left, four-hour rain right.
-    drawWeatherIcon(90, WEATHER_TOP + 44, weather.icon);
+    drawWeatherIcon(90, WEATHER_TOP + 44, 96, weather.icon);
     drawForecastTemperature(82, "最高", weather.hasMaxTemp, weather.maxTemp);
     drawForecastTemperature(204, "最低", weather.hasMinTemp, weather.minTemp);
     canvas.drawLine(270, WEATHER_TOP + 50, 270, WEATHER_TOP + 210, COL_GRAY_DIV);
     setFontSize(FONT_LABEL);
     canvas.setTextDatum(TC_DATUM);
-    canvas.drawString(weather.tomorrow ? "明日の降水確率" : "今日の降水確率", 400, WEATHER_TOP + 18);
+    canvas.drawString("降水確率", 400, WEATHER_TOP + 18);
     drawProbability(400, WEATHER_TOP + 140, FONT_DAILY_RAIN, weather.probability);
     canvas.drawLine(400, WEATHER_TOP + 142, 400, WEATHER_TOP + 210, COL_GRAY_DIV);
 
@@ -239,16 +204,22 @@ static void drawWeather(const DisplayWeatherData& weather) {
         setFontSize(FONT_LABEL);
         canvas.setTextDatum(TC_DATUM);
         canvas.drawString(weather.windowLabel[i], centerX, WEATHER_TOP + 140);
-        drawProbability(centerX, WEATHER_TOP + 224, FONT_WINDOW_RAIN, weather.windowProbability[i]);
+        drawProbability(centerX, WEATHER_TOP + 224, FONT_FORECAST, weather.windowProbability[i]);
     }
-    char updated[40];
-    formatUpdated(updated, sizeof(updated), weather.updatedAt);
-    setFontSize(FONT_UPDATE);
+    setFontSize(FONT_NOTE);
     canvas.setTextDatum(TL_DATUM);
     canvas.drawString("Open-Meteo.com", MARGIN, 938);
-    canvas.setTextDatum(TR_DATUM);
-    canvas.drawString(updated, SCREEN_W - MARGIN, 938);
+    if (weather.updatedAt != 0 && now - weather.updatedAt > WEATHER_LATE_SEC) {
+        struct tm t;
+        localtime_r(&weather.updatedAt, &t);
+        char updated[40];
+        snprintf(updated, sizeof(updated), "最終更新: %02d:%02d", t.tm_hour, t.tm_min);
+        canvas.setTextDatum(TR_DATUM);
+        canvas.drawString(updated, RIGHT, 938);
+    }
 }
+
+// ---------- Sensors ----------
 
 static bool isDataFresh(const DisplaySensorData& data, time_t now) {
     if (!data.hasData || data.updateTimestamp == 0) return false;
@@ -256,14 +227,244 @@ static bool isDataFresh(const DisplaySensorData& data, time_t now) {
     return age >= 0 && age <= DATA_STALE_SEC;
 }
 
-static void drawLastUpdated(int y, const DisplaySensorData& data) {
-    setFontSize(FONT_UPDATE);
-    canvas.setTextDatum(TR_DATUM);
-    if (data.hasData && data.updateTimestamp != 0) {
-        char buf[40];
-        formatUpdated(buf, sizeof(buf), data.updateTimestamp);
-        canvas.drawString(buf, SCREEN_W - MARGIN, y);
+// Says since when a sensor whose values are hidden has been silent.
+static void formatSilence(char* text, size_t size, const DisplaySensorData& data, time_t now) {
+    if (!data.hasData || data.updateTimestamp == 0) {
+        snprintf(text, size, "受信なし");
+        return;
     }
+    struct tm last, today;
+    localtime_r(&data.updateTimestamp, &last);
+    localtime_r(&now, &today);
+    if (last.tm_year == today.tm_year && last.tm_yday == today.tm_yday) {
+        snprintf(text, size, "%02d:%02dから受信なし", last.tm_hour, last.tm_min);
+    } else {
+        snprintf(text, size, "%d/%dから受信なし", last.tm_mon + 1, last.tm_mday);
+    }
+}
+
+struct SensorText {
+    char temperature[12];
+    char humidity[8];
+};
+
+static SensorText formatSensor(const DisplaySensorData& data, bool fresh) {
+    SensorText text;
+    snprintf(text.temperature, sizeof(text.temperature), "--.-");
+    snprintf(text.humidity, sizeof(text.humidity), "--");
+    if (fresh) {
+        snprintf(text.temperature, sizeof(text.temperature), "%.1f", data.temperature);
+        snprintf(text.humidity, sizeof(text.humidity), "%d", (int)data.humidity);
+    }
+    return text;
+}
+
+static bool formatRange(char* text, size_t size, const DailyRange& range, time_t now) {
+    float low, high;
+    if (!range.get(now, low, high)) return false;
+    snprintf(text, size, "今日 %.1f〜%.1f°C", low, high);
+    return true;
+}
+
+static void drawLargeSensorRow(int labelBaseline, const SensorText& text) {
+    const int valueBaseline = labelBaseline + 80;
+    drawText("気温", TEXT_X, labelBaseline, FONT_LABEL);
+    int width = drawText(text.temperature, TEXT_X, valueBaseline, FONT_VALUE);
+    drawText("°C", TEXT_X + width + 4, valueBaseline, FONT_UNIT);
+    canvas.fillRect(268, labelBaseline - 6, 3, 75, COL_GRAY_DIV);
+    drawText("湿度", 322, labelBaseline, FONT_LABEL);
+    width = drawText(text.humidity, 322, valueBaseline, FONT_VALUE);
+    drawText("%", 322 + width + 4, valueBaseline, FONT_UNIT);
+}
+
+static bool needsVentilation(const DisplaySensorData& co2, time_t now) {
+    return isDataFresh(co2, now) && co2.co2 > CO2_WARNING;
+}
+
+static void drawCO2Graph(const Co2History& history, time_t now, int ink) {
+    const int left = MARGIN + 20;
+    const int top = CARD_TOP + 152;
+    const Co2Graph graph = history.graph(now, SCREEN_W - 2 * left, 64, CO2_GOOD);
+    for (int x = left; x < SCREEN_W - left; x += 12) {
+        canvas.fillRect(x, top + graph.guideY, 6, 2, COL_GRAY_DIV);
+    }
+    for (size_t i = 0; i < graph.points.size(); ++i) {
+        const GraphPoint& to = graph.points[i];
+        const GraphPoint& from = to.connected ? graph.points[i - 1] : to;
+        drawThickLine(left + from.x, top + from.y, left + to.x, top + to.y, ink);
+    }
+}
+
+static void drawCO2Card(const DisplaySensorData& co2, const Co2History& history, time_t now) {
+    const bool fresh = isDataFresh(co2, now);
+    const bool alert = needsVentilation(co2, now);
+    const int ink = alert ? COL_WHITE : COL_BLACK;
+    const int width = SCREEN_W - 2 * MARGIN;
+    if (alert) {
+        canvas.fillRoundRect(MARGIN, CARD_TOP, width, CARD_H, 10, COL_BLACK);
+    } else {
+        canvas.drawRoundRect(MARGIN, CARD_TOP, width, CARD_H, 10, COL_BLACK);
+        canvas.drawRoundRect(MARGIN + 1, CARD_TOP + 1, width - 2, CARD_H - 2, 9, COL_BLACK);
+    }
+    canvas.setTextColor(ink, alert ? COL_BLACK : COL_WHITE);
+
+    const int left = MARGIN + 20;
+    const int right = RIGHT - 20;
+    const int baseline = CARD_TOP + 134;
+    char text[8] = "---";
+    if (fresh) snprintf(text, sizeof(text), "%d", co2.co2);
+    drawText("CO2濃度", left, CARD_TOP + 34, FONT_LABEL);
+    const int valueWidth = drawText(text, left, baseline, FONT_CO2VAL);
+    drawText("ppm", left + valueWidth + 8, baseline, FONT_SECT);
+    if (fresh) {
+        const char* state = alert ? "換気" : co2.co2 > CO2_GOOD ? "注意" : "良好";
+        drawText(state, right, CARD_TOP + 86, FONT_STATE, Align::Right);
+        const Co2Trend trend = history.trend(now);
+        if (trend != Co2Trend::Unknown) {
+            drawText(trend == Co2Trend::Rising ? "↑ 上昇中" : trend == Co2Trend::Falling ? "↓ 下降中" : "→ 横ばい",
+                     right, CARD_TOP + 130, FONT_LABEL, Align::Right);
+        }
+    }
+    drawCO2Graph(history, now, ink);
+    canvas.setTextColor(COL_BLACK, COL_WHITE);
+}
+
+static void drawRoom(const DisplaySensorData& co2, const Co2History& history, time_t now) {
+    const bool fresh = isDataFresh(co2, now);
+    drawText(CO2_SENSOR_LOCATION, TEXT_X, 112, FONT_SECT);
+    if (!fresh) {
+        char note[40];
+        formatSilence(note, sizeof(note), co2, now);
+        drawBoxedNote(RIGHT, 110, note);
+    }
+    drawCO2Card(co2, history, now);
+    drawLargeSensorRow(394, formatSensor(co2, fresh));
+    canvas.fillRect(MARGIN, LOWER_TOP, SCREEN_W - 2 * MARGIN, 1, COL_BLACK);
+}
+
+// ---------- Lower half, normal layout ----------
+
+static void drawOutdoor(const DisplaySensorData& outdoor, const DailyRange& range, time_t now) {
+    const bool fresh = isDataFresh(outdoor, now);
+    char note[40];
+    drawText(OUTDOOR_METER_LOCATION, TEXT_X, 542, FONT_SECT);
+    if (!fresh) {
+        formatSilence(note, sizeof(note), outdoor, now);
+        drawBoxedNote(RIGHT, 540, note);
+    } else if (formatRange(note, sizeof(note), range, now)) {
+        drawText(note, RIGHT, 540, FONT_LABEL, Align::Right);
+    }
+    drawLargeSensorRow(584, formatSensor(outdoor, fresh));
+}
+
+// ---------- Lower half, while a song is playing ----------
+
+static void drawSmallValue(int x, int baseline, const char* label, const char* value, const char* unit) {
+    drawText(label, x, baseline, FONT_LABEL);
+    const int width = drawText(value, x + 56, baseline, FONT_SMALL_VALUE);
+    drawText(unit, x + 56 + width + 3, baseline, FONT_LABEL);
+}
+
+static void drawOutdoorAndWeather(const DisplaySensorData& outdoor, const DailyRange& range,
+                                  const DisplayWeatherData& weather, time_t now) {
+    const int row1 = 597;
+    const int row2 = 648;
+    const int row3 = 680;
+    const bool fresh = isDataFresh(outdoor, now);
+    const SensorText sensor = formatSensor(outdoor, fresh);
+    char text[40];
+    drawText(OUTDOOR_METER_LOCATION, TEXT_X, 542, FONT_SECT);
+    drawSmallValue(TEXT_X, row1, "気温", sensor.temperature, "°C");
+    drawSmallValue(TEXT_X, row2, "湿度", sensor.humidity, "%");
+    if (!fresh) {
+        formatSilence(text, sizeof(text), outdoor, now);
+        drawText(text, TEXT_X, row3, FONT_NOTE);
+    } else if (formatRange(text, sizeof(text), range, now)) {
+        drawText(text, TEXT_X, row3, FONT_NOTE);
+    }
+
+    canvas.drawLine(262, LOWER_TOP + 18, 262, NOW_PLAYING_TOP - 14, COL_GRAY_DIV);
+
+    const int x = 280;
+    drawText(weather.tomorrow ? "明日の天気" : "今日の天気", x, 542, FONT_SECT);
+    drawWeatherIcon(x - 2, row1 - 40, 48, weather.icon);
+    char high[12] = "--";
+    char low[12] = "--";
+    if (weather.hasMaxTemp) snprintf(high, sizeof(high), "%d", weather.maxTemp);
+    if (weather.hasMinTemp) snprintf(low, sizeof(low), "%d", weather.minTemp);
+    snprintf(text, sizeof(text), "%s/%s°", high, low);
+    drawText(text, x + 56, row1, FONT_STATE);
+    formatProbability(text, sizeof(text), weather.probability);
+    drawSmallValue(x, row2, "降水", text, "%");
+    for (int i = 0; i < 2; ++i) {
+        char probability[8];
+        formatProbability(probability, sizeof(probability), weather.windowProbability[i]);
+        snprintf(text, sizeof(text), "%s %s%%", weather.windowLabel[i], probability);
+        drawText(text, i == 0 ? x : RIGHT, row3, FONT_WINDOW, i == 0 ? Align::Left : Align::Right);
+    }
+}
+
+// M5EPD's textWidth() returns zero for TTF fonts, so take the advance from drawString().
+// This paints on the canvas; call it before anything that should stay visible.
+static std::vector<std::string> fitToScreen(const std::string& text, int fontSize, size_t maxLines) {
+    setFontSize(fontSize);
+    canvas.setTextDatum(TL_DATUM);
+    return fitText(textForDisplay(text), SCREEN_W - 2 * MARGIN - 16, maxLines,
+                   [](const std::string& c) { return (int)canvas.drawString(c.c_str(), 0, 0); });
+}
+
+struct SongLines {
+    std::vector<std::string> title;
+    std::vector<std::string> artist;
+    std::vector<std::string> album;
+};
+
+static void drawNowPlaying(const SongLines& song) {
+    canvas.fillRect(MARGIN, NOW_PLAYING_TOP, SCREEN_W - 2 * MARGIN, 4, COL_BLACK);
+    int y = NOW_PLAYING_TOP + 62;
+    for (const std::string& line : song.title) {
+        drawText(line.c_str(), TEXT_X, y, FONT_TITLE);
+        y += 60;
+    }
+    y -= 4;
+    for (const std::string& line : song.artist) {
+        drawText(line.c_str(), TEXT_X, y, FONT_ARTIST);
+        y += 39;
+    }
+    for (const std::string& line : song.album) drawText(line.c_str(), TEXT_X, y, FONT_ALBUM);
+    drawText("天気: Open-Meteo.com", RIGHT, 950, FONT_NOTE, Align::Right);
+}
+
+static void drawHeader(time_t now) {
+    struct tm t;
+    localtime_r(&now, &t);
+    char date[32];
+    snprintf(date, sizeof(date), "%d/%d (%s)", t.tm_mon + 1, t.tm_mday, WEEKDAY_JP[t.tm_wday]);
+    drawText(date, MARGIN, 52, FONT_UNIT);
+    canvas.fillRect(MARGIN, 68, SCREEN_W - MARGIN * 2, 4, COL_BLACK);
+}
+
+// Flashes only what changed its layout; everything else is refreshed without a flash.
+static void refreshScreen(bool playing, bool alert) {
+    static bool wasPlaying = false;
+    static bool wasAlert = false;
+    static int partialRefreshes = FULL_REFRESH_EVERY;
+
+    canvas.pushCanvas(0, 0, UPDATE_MODE_NONE);  // Transfers the image only
+    if (alert != wasAlert || partialRefreshes >= FULL_REFRESH_EVERY) {
+        M5.EPD.UpdateArea(0, 0, SCREEN_W, SCREEN_H, UPDATE_MODE_GC16);
+        partialRefreshes = 0;
+    } else {
+        ++partialRefreshes;
+        if (playing != wasPlaying) {
+            M5.EPD.UpdateArea(0, LOWER_TOP, SCREEN_W, SCREEN_H - LOWER_TOP, UPDATE_MODE_GC16);
+            M5.EPD.UpdateArea(0, 0, SCREEN_W, LOWER_TOP, UPDATE_MODE_GL16);
+        } else {
+            M5.EPD.UpdateArea(0, 0, SCREEN_W, SCREEN_H, UPDATE_MODE_GL16);
+        }
+    }
+    wasPlaying = playing;
+    wasAlert = alert;
 }
 
 void displayInit() {
@@ -286,330 +487,42 @@ void displayInit() {
     }
 
     if (fontLoaded) {
-        canvas.createRender(FONT_DATE, 128);
-        canvas.createRender(FONT_BATT, 64);
-        canvas.createRender(FONT_SECT, 128);
-        canvas.createRender(FONT_TAG, 128);
+        // Each size once, with the number of glyphs to keep rendered.
+        canvas.createRender(FONT_WINDOW, 32);
+        canvas.createRender(FONT_NOTE, 64);
         canvas.createRender(FONT_LABEL, 128);
-        canvas.createRender(FONT_VALUE, 32);
-        canvas.createRender(FONT_CO2VAL, 16);
-        canvas.createRender(FONT_CO2LBL, 64);
+        canvas.createRender(FONT_SECT, 128);
         canvas.createRender(FONT_UNIT, 32);
-        canvas.createRender(FONT_UPDATE, 64);
+        canvas.createRender(FONT_STATE, 32);
+        canvas.createRender(FONT_SMALL_VALUE, 64);
         canvas.createRender(FONT_FORECAST, 16);
+        canvas.createRender(FONT_VALUE, 32);
         canvas.createRender(FONT_DAILY_RAIN, 16);
-        if (FONT_WINDOW_RAIN != FONT_FORECAST) canvas.createRender(FONT_WINDOW_RAIN, 16);
-        canvas.createRender(FONT_COMPACT, 16);
-        canvas.createRender(FONT_TITLE, 64);
-        canvas.createRender(FONT_ARTIST, 64);
+        canvas.createRender(FONT_CO2VAL, 16);
     }
 }
 
-// ---------- Compact layout ----------
-
-static void drawCompactValue(int x, int y, const char* label, const char* value, const char* unit) {
-    setFontSize(FONT_TAG);
-    canvas.setTextDatum(TL_DATUM);
-    canvas.drawString(label, x, y);
-    const int bottom = y + FONT_TAG + 6 + FONT_COMPACT;
-    setFontSize(FONT_COMPACT);
-    canvas.setTextDatum(BL_DATUM);
-    const int width = canvas.drawString(value, x, bottom);
-    setFontSize(FONT_LABEL);
-    canvas.setTextDatum(BL_DATUM);
-    canvas.drawString(unit, x + width + 4, bottom - 4);
-}
-
-static void drawCompactSensor(int top, const char* location, const char* tag,
-                              const DisplaySensorData& data, bool showCO2, time_t nowEpoch) {
-    setFontSize(FONT_LABEL);
-    canvas.setTextDatum(TL_DATUM);
-    canvas.drawString(location, MARGIN + 8, top);
-    drawTagRight(SCREEN_W - MARGIN - 160, top - 6, tag);
-    drawLastUpdated(top + 2, data);
-
-    const int valueY = top + 36;
-    const bool fresh = isDataFresh(data, nowEpoch);
-    char text[12];
-    if (showCO2) {
-        if (fresh) snprintf(text, sizeof(text), "%d", data.co2);
-        else snprintf(text, sizeof(text), "---");
-        drawCompactValue(MARGIN + 8, valueY, "CO2濃度", text, "ppm");
-        if (fresh) drawCO2Face(218, valueY + 48, 20, data.co2);
-    }
-    if (fresh) snprintf(text, sizeof(text), "%.1f", data.temperature);
-    else snprintf(text, sizeof(text), "--.-");
-    drawCompactValue(258, valueY, "気温", text, "°C");
-    if (fresh) snprintf(text, sizeof(text), "%d", (int)data.humidity);
-    else snprintf(text, sizeof(text), "--");
-    drawCompactValue(408, valueY, "湿度", text, "%");
-}
-
-static void drawCompactWeather(const DisplayWeatherData& weather) {
-    const int top = COMPACT_WEATHER_TOP;
-    canvas.drawLine(MARGIN, top, SCREEN_W - MARGIN, top, COL_BLACK);
-    setFontSize(FONT_LABEL);
-    canvas.setTextDatum(TL_DATUM);
-    canvas.drawString(weather.tomorrow ? "明日の天気" : "今日の天気", MARGIN + 8, top + 12);
-    char text[40];
-    formatUpdated(text, sizeof(text), weather.updatedAt);
-    setFontSize(FONT_UPDATE);
-    canvas.drawString("Open-Meteo.com", 180, top + 14);
-    canvas.setTextDatum(TR_DATUM);
-    canvas.drawString(text, SCREEN_W - MARGIN, top + 14);
-
-    const int rowY = top + 52;
-    drawWeatherIcon(MARGIN + 6, rowY - 6, weather.icon);
-    if (weather.hasMaxTemp) snprintf(text, sizeof(text), "%d", weather.maxTemp);
-    else snprintf(text, sizeof(text), "--");
-    drawCompactValue(148, rowY, "最高", text, "°C");
-    if (weather.hasMinTemp) snprintf(text, sizeof(text), "%d", weather.minTemp);
-    else snprintf(text, sizeof(text), "--");
-    drawCompactValue(258, rowY, "最低", text, "°C");
-    if (weather.probability >= 0) snprintf(text, sizeof(text), "%d", weather.probability);
-    else snprintf(text, sizeof(text), "--");
-    drawCompactValue(408, rowY, "降水確率", text, "%");
-
-    const int windowBottom = top + 192;
-    setFontSize(FONT_LABEL);
-    canvas.setTextDatum(BL_DATUM);
-    canvas.drawString("降水", MARGIN + 8, windowBottom - 4);
-    for (int i = 0; i < 2; ++i) {
-        const int x = 100 + i * 208;
-        setFontSize(FONT_LABEL);
-        canvas.setTextDatum(BL_DATUM);
-        int width = canvas.drawString(weather.windowLabel[i], x, windowBottom - 4);
-        if (weather.windowProbability[i] >= 0) snprintf(text, sizeof(text), "%d", weather.windowProbability[i]);
-        else snprintf(text, sizeof(text), "--");
-        setFontSize(FONT_UNIT);
-        canvas.setTextDatum(BL_DATUM);
-        width += 10 + canvas.drawString(text, x + width + 10, windowBottom);
-        setFontSize(FONT_LABEL);
-        canvas.setTextDatum(BL_DATUM);
-        canvas.drawString("%", x + width + 4, windowBottom - 3);
-    }
-}
-
-// M5EPD's textWidth() returns zero for TTF fonts, so take the advance from drawString().
-// This paints on the canvas; call it before anything that should stay visible.
-static std::vector<std::string> fitToScreen(const std::string& text, int fontSize, size_t maxLines) {
-    setFontSize(fontSize);
-    canvas.setTextDatum(TL_DATUM);
-    return fitText(textForDisplay(text), SCREEN_W - 2 * MARGIN - 16, maxLines,
-                   [](const std::string& c) { return (int)canvas.drawString(c.c_str(), 0, 0); });
-}
-
-struct SongLines {
-    std::vector<std::string> title;
-    std::vector<std::string> artist;
-    std::vector<std::string> album;
-};
-
-static void drawNowPlaying(const SongLines& song) {
-    const int top = NOW_PLAYING_TOP;
-    const int x = MARGIN + 8;
-    canvas.fillRect(MARGIN, top, SCREEN_W - 2 * MARGIN, 4, COL_BLACK);
-    // The bundled font has no music note.
-    canvas.fillCircle(x + 5, top + 40, 5, COL_BLACK);
-    canvas.fillCircle(x + 19, top + 37, 5, COL_BLACK);
-    canvas.fillRect(x + 8, top + 22, 2, 18, COL_BLACK);
-    canvas.fillRect(x + 22, top + 19, 2, 18, COL_BLACK);
-    canvas.fillTriangle(x + 8, top + 22, x + 23, top + 19, x + 23, top + 24, COL_BLACK);
-    canvas.fillTriangle(x + 8, top + 22, x + 8, top + 27, x + 23, top + 24, COL_BLACK);
-    setFontSize(FONT_LABEL);
-    canvas.setTextDatum(TL_DATUM);
-    canvas.drawString("再生中", x + 36, top + 21);
-
-    struct Block {
-        const std::vector<std::string>& lines;
-        int size;
-        int pitch;
-        int gap;  // Space above, except for the first block
-    };
-    const Block blocks[] = {
-        {song.title, FONT_TITLE, 72, 0},
-        {song.artist, FONT_ARTIST, 52, 20},
-        {song.album, FONT_ALBUM, 44, 10},
-    };
-    int height = 0;
-    for (const Block& block : blocks) {
-        if (!block.lines.empty()) height += (int)block.lines.size() * block.pitch + block.gap;
-    }
-    const int areaTop = top + 56;
-    int y = areaTop + (SCREEN_H - MARGIN - areaTop - height) / 2;
-    for (const Block& block : blocks) {
-        if (block.lines.empty()) continue;
-        y += block.gap;
-        setFontSize(block.size);
-        canvas.setTextDatum(TL_DATUM);
-        for (const std::string& line : block.lines) {
-            canvas.drawString(line.c_str(), x, y);
-            y += block.pitch;
-        }
-    }
-}
-
-static void drawHeader(time_t nowEpoch, int batteryPct) {
-    struct tm t;
-    localtime_r(&nowEpoch, &t);
-    setFontSize(FONT_DATE);
-    canvas.setTextDatum(TL_DATUM);
-    char dateBuf[32];
-    snprintf(dateBuf, sizeof(dateBuf), "%04d/%02d/%02d (%s)",
-             t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, WEEKDAY_JP[t.tm_wday]);
-    canvas.drawString(dateBuf, MARGIN, 20);
-
-    setFontSize(FONT_BATT);
-    canvas.setTextDatum(TR_DATUM);
-    char battBuf[8];
-    snprintf(battBuf, sizeof(battBuf), "%d%%", batteryPct);
-    canvas.drawString(battBuf, SCREEN_W - MARGIN - 36, 24);
-    drawBatteryIcon(SCREEN_W - MARGIN - 32, 26, batteryPct);
-
-    int divY1 = 68;
-    canvas.fillRect(MARGIN, divY1, SCREEN_W - MARGIN * 2, 4, COL_BLACK);
-}
-
-static void drawNormalLayout(const DisplaySensorData& co2, const DisplaySensorData& outdoor,
-                             const DisplayWeatherData& weather, time_t nowEpoch) {
-    // ========== CO2 Sensor Section ==========
-    int secY = 100;
-
-    setFontSize(FONT_SECT);
-    canvas.setTextDatum(TL_DATUM);
-    canvas.drawString(CO2_SENSOR_LOCATION, MARGIN + 8, secY);
-    drawTagRight(SCREEN_W - MARGIN, secY - 2, "CO2センサー");
-
-    int cardX = MARGIN;
-    int cardY = 144;
-    int cardW = SCREEN_W - MARGIN * 2;
-    int cardH = 164;
-    canvas.fillRoundRect(cardX, cardY, cardW, cardH, 10, COL_GRAY_BG);
-
-    canvas.setTextColor(COL_BLACK, COL_GRAY_BG);
-    setFontSize(FONT_CO2LBL);
-    canvas.setTextDatum(TL_DATUM);
-    canvas.drawString("CO2濃度", cardX + 20, cardY + 14);
-
-    bool co2Fresh = isDataFresh(co2, nowEpoch);
-    if (co2Fresh) {
-        char co2Buf[8];
-        snprintf(co2Buf, sizeof(co2Buf), "%d", co2.co2);
-        setFontSize(FONT_CO2VAL);
-        canvas.setTextDatum(BL_DATUM);
-        int co2W = canvas.drawString(co2Buf, cardX + 60, cardY + cardH - 14);
-
-        setFontSize(FONT_SECT);
-        canvas.setTextDatum(BL_DATUM);
-        canvas.drawString("ppm", cardX + 60 + co2W + 6, cardY + cardH - 20);
-
-        drawCO2Face(cardX + cardW - 65, cardY + cardH / 2, 34, co2.co2);
-    } else {
-        setFontSize(FONT_VALUE);
-        canvas.setTextDatum(BL_DATUM);
-        int w = canvas.drawString("---", cardX + 60, cardY + cardH - 24);
-        setFontSize(FONT_SECT);
-        canvas.drawString("ppm", cardX + 60 + w + 6, cardY + cardH - 28);
-    }
-
-    canvas.setTextColor(COL_BLACK, COL_WHITE);
-
-    int rowY = cardY + cardH + 20;
-    int halfW = (SCREEN_W - MARGIN * 2) / 2;
-    int divPad = 28;
-    int divLineW = 3;
-
-    int valH = FONT_LABEL + 8 + FONT_VALUE;
-
-    {
-        char buf[8];
-        if (co2Fresh) snprintf(buf, sizeof(buf), "%.1f", co2.temperature);
-        else snprintf(buf, sizeof(buf), "--.-");
-        drawLabeledValue(MARGIN + 8, rowY, "気温", buf, "°C");
-    }
-
-    int divLineH = valH * 2 / 3;
-    int divLineTop = rowY + (valH - divLineH) / 2;
-    canvas.fillRect(MARGIN + halfW - divLineW / 2, divLineTop, divLineW, divLineH, COL_GRAY_DIV);
-
-    {
-        char buf[8];
-        if (co2Fresh) snprintf(buf, sizeof(buf), "%d", (int)co2.humidity);
-        else snprintf(buf, sizeof(buf), "--");
-        drawLabeledValue(MARGIN + halfW + divPad, rowY, "湿度", buf, "%");
-    }
-
-    int updateY = rowY + valH + 12;
-    drawLastUpdated(updateY, co2);
-
-    // ========== Divider ==========
-    int divY2 = 488;
-    canvas.drawLine(MARGIN, divY2, SCREEN_W - MARGIN, divY2, COL_BLACK);
-
-    // ========== Outdoor Section ==========
-    int sec2Y = 512;
-
-    setFontSize(FONT_SECT);
-    canvas.setTextDatum(TL_DATUM);
-    canvas.drawString(OUTDOOR_METER_LOCATION, MARGIN + 8, sec2Y);
-    drawTagRight(SCREEN_W - MARGIN, sec2Y - 2, "防水温湿度計");
-
-    int row2Y = 560;
-
-    bool outdoorFresh = isDataFresh(outdoor, nowEpoch);
-    {
-        char buf[8];
-        if (outdoorFresh) snprintf(buf, sizeof(buf), "%.1f", outdoor.temperature);
-        else snprintf(buf, sizeof(buf), "--.-");
-        drawLabeledValue(MARGIN + 8, row2Y, "気温", buf, "°C");
-    }
-
-    int divLine2Top = row2Y + (valH - divLineH) / 2;
-    canvas.fillRect(MARGIN + halfW - divLineW / 2, divLine2Top, divLineW, divLineH, COL_GRAY_DIV);
-
-    {
-        char buf[8];
-        if (outdoorFresh) snprintf(buf, sizeof(buf), "%d", (int)outdoor.humidity);
-        else snprintf(buf, sizeof(buf), "--");
-        drawLabeledValue(MARGIN + halfW + divPad, row2Y, "湿度", buf, "%");
-    }
-
-    int update2Y = row2Y + valH + 12;
-    drawLastUpdated(update2Y, outdoor);
-
-    drawWeather(weather);
-}
-
-void displayDraw(const DisplaySensorData& co2, const DisplaySensorData& outdoor,
-                 const DisplayWeatherData& weather, const NowPlaying& nowPlaying,
-                 time_t nowEpoch, int batteryPct) {
-    static bool wasPlaying = false;
-    static int partialRefreshes = FULL_REFRESH_EVERY;
-
+void displayDraw(const ScreenData& data, time_t now) {
+    const bool playing = data.nowPlaying.playing;
     canvas.setTextColor(COL_BLACK, COL_WHITE);
     SongLines song;
-    if (nowPlaying.playing) {
-        song.title = fitToScreen(nowPlaying.title, FONT_TITLE, 2);
-        song.artist = fitToScreen(nowPlaying.artist, FONT_ARTIST, 1);
-        song.album = fitToScreen(nowPlaying.album, FONT_ALBUM, 1);
+    if (playing) {
+        song.title = fitToScreen(data.nowPlaying.title, FONT_TITLE, 2);
+        song.artist = fitToScreen(data.nowPlaying.artist, FONT_ARTIST, 1);
+        song.album = fitToScreen(data.nowPlaying.album, FONT_ALBUM, 1);
     }
 
     canvas.fillCanvas(COL_WHITE);
-    drawHeader(nowEpoch, batteryPct);
-    if (nowPlaying.playing) {
-        drawCompactSensor(COMPACT_CO2_TOP, CO2_SENSOR_LOCATION, "CO2センサー", co2, true, nowEpoch);
-        canvas.drawLine(MARGIN, COMPACT_OUTDOOR_TOP - 14, SCREEN_W - MARGIN, COMPACT_OUTDOOR_TOP - 14, COL_BLACK);
-        drawCompactSensor(COMPACT_OUTDOOR_TOP, OUTDOOR_METER_LOCATION, "防水温湿度計", outdoor, false, nowEpoch);
-        drawCompactWeather(weather);
+    drawHeader(now);
+    drawRoom(data.co2, data.co2History, now);
+    if (playing) {
+        drawOutdoorAndWeather(data.outdoor, data.outdoorRange, data.weather, now);
         drawNowPlaying(song);
     } else {
-        drawNormalLayout(co2, outdoor, weather, nowEpoch);
+        drawOutdoor(data.outdoor, data.outdoorRange, now);
+        drawWeather(data.weather, now);
     }
-
-    const bool full = nowPlaying.playing != wasPlaying || partialRefreshes >= FULL_REFRESH_EVERY;
-    canvas.pushCanvas(0, 0, full ? UPDATE_MODE_GC16 : UPDATE_MODE_GL16);
-    partialRefreshes = full ? 0 : partialRefreshes + 1;
-    wasPlaying = nowPlaying.playing;
+    refreshScreen(playing, needsVentilation(data.co2, now));
 }
 
 #ifdef DEBUG_CONSOLE

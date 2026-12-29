@@ -3,6 +3,7 @@
 #include <M5EPD.h>
 #include <time.h>
 #include "now_playing.h"
+#include "sensor_history.h"
 #include "weather.h"
 
 struct DisplaySensorData {
@@ -13,11 +14,18 @@ struct DisplaySensorData {
     time_t updateTimestamp;
 };
 
+struct ScreenData {
+    DisplaySensorData co2;
+    Co2History co2History;
+    DisplaySensorData outdoor;
+    DailyRange outdoorRange;
+    DisplayWeatherData weather;
+    NowPlaying nowPlaying;
+};
+
 void displayInit();
-// Uses the compact layout while nowPlaying.playing is true.
-void displayDraw(const DisplaySensorData& co2, const DisplaySensorData& outdoor,
-                 const DisplayWeatherData& weather, const NowPlaying& nowPlaying,
-                 time_t nowEpoch, int batteryPct);
+// While a song is playing, it takes the place of the large forecast.
+void displayDraw(const ScreenData& data, time_t now);
 
 #ifdef DEBUG_CONSOLE
 void displayDumpFrame();
